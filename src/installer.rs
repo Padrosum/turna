@@ -8,7 +8,10 @@ use std::io::Write;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MIME: &str = "application/vnd.android.package-archive";
 
-fn with_env<T>(app: &Platform, f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>) -> Result<T> {
+pub(crate) fn with_env<T>(
+    app: &Platform,
+    f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>,
+) -> Result<T> {
     // AndroidApp owns the VM and activity for this call. Use a local reference
     // inside a bounded frame, never transfer a JNIEnv between threads.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };

@@ -29,6 +29,8 @@ export component Turna inherits Window {
  title:"Turna"; preferred-width:980px; preferred-height:690px; min-width:308px; min-height:260px;
  background:#fcfaf4; default-font-size:15px;
  in-out property <bool> online;
+ in-out property <bool> saved;
+ in-out property <bool> forgetting;
  in-out property <bool> busy;
  in-out property <string> info;
  in-out property <string> account;
@@ -53,7 +55,7 @@ export component Turna inherits Window {
  callback cancel();
  callback open(string);
  callback send();
- function submit(){ if !busy {login();} }
+ function submit(){ if !busy && !forgetting {login();} }
  surface:=Rectangle {
   x:root.safe-area-insets.left; y:root.safe-area-insets.top;
   width:root.width - self.x - root.safe-area-insets.right;
@@ -78,7 +80,8 @@ export component Turna inherits Window {
      if root.advanced: Field {value <=> root.host; hint:"Sunucu (ör. xmpp.ornek.org:5222)"; enter=>{root.submit();}}
      if root.info!="": Ink {text:root.info;color:#a43522;wrap:word-wrap;font-size:14px;}
      Rectangle {height:4px;}
-     Action {label:root.busy ? "Bağlanıyor…   İptal et" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else{root.submit();}}}
+     if root.saved && !root.busy && !root.forgetting: Action {subtle:true;label:"Kayıtlı hesabı unut";clicked=>{root.cancel();}}
+     Action {label:root.forgetting ? "Hesap siliniyor…" : root.busy ? "Bağlanıyor…   İptal et" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else{root.submit();}}}
      Action {subtle:true;label:root.advanced ? "Sunucu ayarını gizle" : "Sunucu ayarları";clicked=>{root.advanced=!root.advanced; if !root.advanced {root.host="";}}}
      Action {subtle:true; label:root.release-text; clicked=>{root.upgrade();}}
     }

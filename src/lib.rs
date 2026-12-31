@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod installer;
 mod net;
+mod session;
 mod update;
 use net::{Out, Update, address};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -62,6 +63,9 @@ impl Chat {
 }
 #[derive(Default)]
 struct State {
+    pending: Option<session::Login>,
+    restoring: bool,
+    interacted: bool,
     chats: Vec<Chat>,
     out: Option<tokio::sync::mpsc::Sender<Out>>,
     updates: Option<Receiver<Update>>,
@@ -120,7 +124,10 @@ impl State {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        *self = Self::default();
+        *self = Self {
+            interacted: true,
+            ..Self::default()
+        };
         w.set_online(false);
         w.set_busy(false);
         w.set_password("".into());
@@ -177,6 +184,8 @@ pub fn run(platform: update::Platform) {
         return;
     }
     let w = Turna::new().unwrap();
+    let (store, storage_events, worker) = session::worker(platform.clone());
+    let shutdown = store.clone();
     let _updates = update::setup(&w, platform);
     let state = Rc::new(RefCell::new(State::default()));
     let callback = || {
@@ -188,6 +197,10 @@ pub fn run(platform: update::Platform) {
     w.on_login(move || {
         let (w, s) = ui();
         let mut s = s.borrow_mut();
+        if w.get_busy() {
+            return;
+        }
+        s.interacted = true;
         let Some(jid) = address(&w.get_user()) else {
             w.set_info("XMPP adresini ad@sunucu.org biçiminde yaz.".into());
             return;
@@ -196,6 +209,14 @@ pub fn run(platform: update::Platform) {
             w.set_info("Parolanı gir.".into());
             return;
         }
+        if !s.restoring {
+            s.pending = Some(session::Login {
+                user: jid.to_string(),
+                server: w.get_host().trim().into(),
+                password: w.get_password().to_string(),
+            });
+        }
+        s.restoring = false;
         w.set_account(jid.to_string().into());
         w.set_busy(true);
         w.set_info("".into());
@@ -221,9 +242,18 @@ pub fn run(platform: update::Platform) {
         s.borrow_mut().select(&w, &id);
     });
     let ui = callback();
+    let forget = store.clone();
     w.on_cancel(move || {
         let (w, s) = ui();
+        let logout = w.get_online() || !w.get_busy();
         s.borrow_mut().clear(&w);
+        if logout {
+            w.set_user("".into());
+            w.set_host("".into());
+            w.set_advanced(false);
+            w.set_forgetting(true);
+            let _ = forget.send(session::Request::Forget);
+        }
     });
     let ui = callback();
     w.on_send(move || {
@@ -254,11 +284,49 @@ pub fn run(platform: update::Platform) {
         move || {
             let (w, s) = ui();
             let mut s = s.borrow_mut();
+            for event in storage_events.try_iter() {
+                use session::Event;
+                match event {
+                    Event::Loaded(Some(login)) => {
+                        w.set_saved(true);
+                        if !s.interacted
+                            && w.get_user().is_empty()
+                            && w.get_password().is_empty()
+                            && w.get_host().is_empty()
+                        {
+                            s.restoring = true;
+                            drop(s);
+                            w.set_user(login.user.into());
+                            w.set_advanced(!login.server.is_empty());
+                            w.set_host(login.server.into());
+                            w.set_password(login.password.into());
+                            w.invoke_login();
+                            return;
+                        }
+                    }
+                    Event::Loaded(None) => {}
+                    Event::Saved => w.set_saved(true),
+                    Event::Forgotten => {
+                        w.set_saved(false);
+                        w.set_forgetting(false);
+                    }
+                    Event::Failed(message) => {
+                        w.set_forgetting(false);
+                        w.set_saved(true);
+                        w.set_info(message.into());
+                    }
+                }
+            }
             let mut dirty = false;
             for _ in 0..128 {
                 let Some(rx) = s.updates.as_ref() else { break };
                 match rx.try_recv() {
                     Ok(u) => {
+                        if matches!(u, Update::Online)
+                            && let Some(login) = s.pending.take()
+                        {
+                            let _ = store.send(session::Request::Save(login));
+                        }
                         s.update(&w, u);
                         dirty = true
                     }
@@ -276,7 +344,10 @@ pub fn run(platform: update::Platform) {
     );
     #[cfg(feature = "preview")]
     preview(&w, &mut state.borrow_mut());
-    w.run().unwrap();
+    let result = w.run();
+    let _ = shutdown.send(session::Request::Shutdown);
+    let _ = worker.join();
+    result.unwrap();
 }
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]

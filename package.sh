@@ -11,8 +11,8 @@ aapt dump badging "$apk" | grep -E 'package:|Version:|permission:|native-code:|l
 mkdir -p dist
 cp "$apk" dist/Turna-arm64.apk
 cp target/release/turna dist/turna
-tar -czf dist/Turna-linux-x86_64.tar.gz README.md install.sh src/bird.svg -C target/release turna
-tar -czf dist/Turna-source.tar.gz README.md DESIGN.md Cargo.toml Cargo.lock android.sh package.sh install.sh sign.sh src res tls_test.py .gitignore
+tar -czf dist/Turna-linux-x86_64.tar.gz README.md docs install.sh src/bird.svg -C target/release turna
+tar -czf dist/Turna-source.tar.gz README.md docs DESIGN.md Cargo.toml Cargo.lock build.rs android.sh package.sh install.sh sign.sh src res tls_test.py .gitignore
 cd dist
 sha256sum turna Turna-* >SHA256SUMS
 sha256sum -c SHA256SUMS

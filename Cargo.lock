@@ -4995,13 +4995,15 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "turna"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "futures",
  "jni 0.21.1",
  "ring",
  "semver",
+ "serde",
+ "serde_json",
  "slint",
  "tempfile",
  "tokio",
