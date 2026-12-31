@@ -1,0 +1,11 @@
+/target
+/sdk
+/*.zip
+/*.log
+/android-*
+*.keystore
+/dist
+*.pem
+*.p12
+*.jks
+.env

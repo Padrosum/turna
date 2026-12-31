@@ -1,0 +1,160 @@
+import { ScrollView } from "std-widgets.slint";
+export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string }
+export struct Entry { body:string, own:bool, time:string }
+component Ink inherits Text { color:#103e40; font-size:15px; vertical-alignment:center; overflow:elide; }
+component Hint inherits Ink { color:#536c68; font-size:13px; }
+component Action inherits Rectangle {
+ in property <string> label;
+ in property <bool> subtle;
+ callback clicked;
+ accessible-role:button; accessible-label:label; accessible-action-default=>{clicked();}
+ min-height:46px; preferred-height:46px; min-width:caption.preferred-width + 26px;
+ background: touch.pressed ? #ceded6 : subtle ? (touch.has-hover ? #e4ede6 : transparent) : touch.has-hover ? #226460 : #103e40;
+ border-radius:10px;
+ caption:=Ink { text:root.label; horizontal-alignment:center; color:root.subtle || touch.pressed ? #103e40 : #fffdf7; font-weight:600; }
+ touch:=TouchArea { mouse-cursor:pointer; clicked=>{root.clicked();} }
+}
+component Field inherits Rectangle {
+ in-out property <string> value <=> edit.text;
+ in property <string> hint;
+ in property <bool> secret;
+ callback enter;
+ forward-focus:edit;
+ min-height:48px; preferred-height:48px; min-width:40px;
+ background:white; border-width:1px; border-color:edit.has-focus ? #286e66 : #c6d3cb; border-radius:10px;
+ if value=="": Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px; }
+ edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:#103e40; font-size:16px; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} }
+}
+export component Turna inherits Window {
+ title:"Turna"; preferred-width:980px; preferred-height:690px; min-width:308px; min-height:260px;
+ background:#fcfaf4; default-font-size:15px;
+ in-out property <bool> online;
+ in-out property <bool> busy;
+ in-out property <string> info;
+ in-out property <string> account;
+ in-out property <string> active;
+ in-out property <string> person;
+ in-out property <[Peer]> people;
+ in-out property <[Entry]> lines;
+ in-out property <string> draft;
+ in-out property <string> target;
+ in-out property <string> user;
+ in-out property <string> host;
+ in-out property <string> password;
+ in-out property <bool> advanced;
+ in-out property <bool> scroll-end;
+ private property <bool> wide: surface.width>=740px;
+ in-out property <string> release-text;
+ in-out property <string> apk;
+ in-out property <bool> installed;
+ in-out property <bool> checking;
+ callback upgrade();
+ callback login();
+ callback cancel();
+ callback open(string);
+ callback send();
+ function submit(){ if !busy {login();} }
+ surface:=Rectangle {
+  x:root.safe-area-insets.left; y:root.safe-area-insets.top;
+  width:root.width - self.x - root.safe-area-insets.right;
+  height:root.height - self.y - max(root.safe-area-insets.bottom,root.virtual-keyboard-size.height);
+ if !online: HorizontalLayout {
+  if root.wide: Image { source:@image-url("lake.svg"); image-fit:cover; width:44%; }
+  VerticalLayout { spacing:0px;
+   if !root.wide && surface.height>590px: Image { height:min(surface.height * 0.24,surface.height - 476px); source:@image-url("lake.svg"); image-fit:cover; }
+   ScrollView {
+    vertical-stretch:1;
+    content-height:max(self.height,form.preferred-height + 32px);
+    form:=VerticalLayout {
+     width:min(358px,parent.width - 40px); x:(parent.width - self.width)/2; y:max(0px,(parent.height - self.height)/2);
+     height:self.preferred-height; spacing:10px;
+     HorizontalLayout { spacing:10px; Image {source:@image-url("bird.svg"); width:46px; height:42px;} Ink {text:"Turna"; font-size:36px; font-weight:800; horizontal-stretch:1;} }
+     Hint {text:"XMPP hesabınla oturum aç.";font-size:16px;}
+     Rectangle {height:12px;}
+     Ink {text:"XMPP adresi";font-weight:600;}
+     Field {value <=> root.user; hint:"ad@sunucu.org"; enter=>{pass.focus();}}
+     Ink {text:"Parola";font-weight:600;}
+     pass:=Field {value <=> root.password; secret:true; hint:"Hesap parolan"; enter=>{root.submit();}}
+     if root.advanced: Field {value <=> root.host; hint:"Sunucu (ör. xmpp.ornek.org:5222)"; enter=>{root.submit();}}
+     if root.info!="": Ink {text:root.info;color:#a43522;wrap:word-wrap;font-size:14px;}
+     Rectangle {height:4px;}
+     Action {label:root.busy ? "Bağlanıyor…   İptal et" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else{root.submit();}}}
+     Action {subtle:true;label:root.advanced ? "Sunucu ayarını gizle" : "Sunucu ayarları";clicked=>{root.advanced=!root.advanced; if !root.advanced {root.host="";}}}
+     Action {subtle:true; label:root.release-text; clicked=>{root.upgrade();}}
+    }
+   }
+  }
+ }
+ if online: HorizontalLayout {
+  if root.wide || root.active=="": Rectangle {
+   width:root.wide ? 316px : surface.width; background:#f0f2eb;
+   VerticalLayout {
+    padding:14px; spacing:12px;
+    HorizontalLayout {spacing:8px; Image {source:@image-url("bird.svg");width:32px;height:40px;} Ink {text:"Turna"; font-weight:800;font-size:24px;horizontal-stretch:1;} Action {label:"Çıkış";subtle:true;clicked=>{root.cancel();}}}
+    Hint {text:root.account; }
+    Action {subtle:true;label:root.release-text;clicked=>{root.upgrade();}}
+    HorizontalLayout {spacing:6px;
+     Field {value <=> root.target;hint:"Yeni sohbet · ad@sunucu";horizontal-stretch:1;enter=>{root.open(root.target);}}
+     Action {label:"Aç";clicked=>{root.open(root.target);}}
+    }
+    if root.info!="" && root.active=="": Hint { text:root.info; color:#a43522; wrap:word-wrap; }
+    if root.people.length==0: Hint {text:"Başlamak için bir XMPP adresi gir.";wrap:word-wrap;}
+    ScrollView {
+     vertical-stretch:1;
+     VerticalLayout {alignment:start; spacing:3px;
+      for p in root.people: Rectangle {
+       height:68px; background:p.id==root.active ? #d4e5dc : tap.has-hover ? #e5ebe3 : transparent; border-radius:11px;
+       HorizontalLayout {padding:9px;spacing:10px;
+        Rectangle {width:42px;height:42px;border-radius:21px;background:#f6dac4;Ink{text:p.initial;horizontal-alignment:center;color:#943924;font-weight:700;font-size:18px;}}
+        VerticalLayout {horizontal-stretch:1; Ink {text:p.title;font-weight:650;} Hint {text:p.preview;}}
+        VerticalLayout { Hint {text:p.time;} Ink {text:p.badge;color:#ac3924; font-weight:700;horizontal-alignment:right;} }
+       }
+       tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.open(p.id);}}
+      }
+     }
+    }
+   }
+  }
+  if root.active=="" && root.wide: Rectangle {
+   VerticalLayout {alignment:center;spacing:14px;
+    Image {source:@image-url("bird.svg");height:64px;image-fit:contain;}
+    Ink {text:"Bir sohbet seç";font-size:24px;horizontal-alignment:center;font-weight:700;}
+    Hint {text:"Mesajların yalnızca bu oturumda tutulur.";horizontal-alignment:center;}
+   }
+  }
+  if root.active!="": VerticalLayout {
+   padding:14px;spacing:10px;
+   HorizontalLayout {spacing:8px;
+    if !root.wide: Action {label:"Geri";subtle:true;clicked=>{root.open("");}}
+    VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.active;}}
+   }
+   Rectangle {height:1px;background:#dbe2d9;}
+   if root.lines.length==0: Hint {text:"Bu oturumda henüz mesaj yok.";horizontal-alignment:center;}
+   chat:=ScrollView {
+    vertical-stretch:1;
+    content-height:stack.preferred-height;
+    content-y:root.scroll-end ? min(0px,self.height - self.content-height) : 0px;
+    stack:=VerticalLayout {spacing:8px;alignment:start;
+     for m in root.lines: Rectangle {
+      height:bubble.height;
+      bubble:=Rectangle {
+       width:min(parent.width * 0.84,max(78px,body.preferred-width + 28px));
+       height:content.preferred-height; x:m.own ? parent.width - self.width : 0px;
+       border-radius:15px; background:m.own ? #114947 : #e7ede6;
+       content:=VerticalLayout { padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:7px;spacing:3px;
+        body:=Text {text:m.body;wrap:word-wrap;color:m.own ? #ffffff : #133734;font-size:16px;}
+        Text {text:m.time;horizontal-alignment:right;font-size:11px;color:m.own ? #c0dbd5 : #526965;}
+       }
+      }
+     }
+    }
+   }
+   if root.info!="": Hint {text:root.info;color:#a43522;wrap:word-wrap;}
+   HorizontalLayout {spacing:8px;
+    Field {value <=> root.draft;hint:"Mesaj yaz";horizontal-stretch:1;enter=>{root.send();}}
+    Action {label:"Gönder";clicked=>{root.send();}}
+   }
+  }
+ }
+}
+}

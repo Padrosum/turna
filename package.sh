@@ -1,0 +1,18 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+cargo build --release --locked
+./android.sh --release
+export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/PrismLauncher/java/java-runtime-epsilon}"
+export PATH="$JAVA_HOME/bin:${ANDROID_HOME:-$PWD/sdk}/build-tools/35.0.0:$PATH"
+apk=target/release/apk/turna.apk
+apksigner verify --verbose "$apk"
+aapt dump badging "$apk" | grep -E 'package:|Version:|permission:|native-code:|launchable-activity'
+mkdir -p dist
+cp "$apk" dist/Turna-arm64.apk
+cp target/release/turna dist/turna
+tar -czf dist/Turna-linux-x86_64.tar.gz README.md install.sh src/bird.svg -C target/release turna
+tar -czf dist/Turna-source.tar.gz README.md DESIGN.md Cargo.toml Cargo.lock android.sh package.sh install.sh sign.sh src res tls_test.py .gitignore
+cd dist
+sha256sum turna Turna-* >SHA256SUMS
+sha256sum -c SHA256SUMS
