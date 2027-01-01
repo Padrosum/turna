@@ -2,9 +2,11 @@
   <img src="src/bird.svg" alt="" width="88">
 </p>
 <h1 align="center">Turna</h1>
-<p align="center"><strong>Linux’ta ve Android’de XMPP hesabınla Türkçe sohbet et.</strong></p>
+<p align="center"><strong>Linux’ta, Windows’ta ve Android’de XMPP hesabınla Türkçe sohbet et.</strong></p>
 <p align="center">
-  <a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz"><strong>Linux için indir</strong></a>
+  <a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage"><strong>Linux için indir</strong></a>
+  &nbsp; · &nbsp;
+  <a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe"><strong>Windows için indir</strong></a>
   &nbsp; · &nbsp;
   <a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk"><strong>Android için indir</strong></a>
   &nbsp; · &nbsp;
@@ -25,9 +27,11 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 - **Taslaklarını kaybetmeden sohbet değiştir.** Birine cevap yazarken başka bir konuşmaya geçersen dönünce yazdığını bulursun.
 - **Geçmişin hep yanında.** Mesajların cihazında şifreli saklanır, internet yokken de açılır. Eski bir mesajı arayıp bulur, yedeğini alırsın.
 - **Kişilerini yönet.** Kişi ekle, gelen isteği kabul et veya geri çevir, adını değiştir, kimin çevrimiçi olduğunu gör.
-- **Yeni mesajları listeden takip et.** Son mesajı, saatini ve okunmamış mesaj sayısını bir arada gör.
+- **Profil fotoğrafı koy.** Seni kişilerine ekleyenler görür. Onların fotoğrafı da sohbet listende çıkar.
+- **İstemediğini engelle.** Engellediğin kişi sana yazamaz ve çevrimiçi olduğunu göremez. Engel bütün cihazlarında geçerlidir.
+- **Yeni mesajları listeden takip et.** Son mesajı, saatini ve okunmamış mesaj sayısını bir arada gör. Önemli sohbetleri başa sabitle.
 - **Uçtan uca şifreli yazış.** Karşı tarafın uygulaması OMEMO destekliyorsa mesajların, fotoğrafların, dosyaların ve sesli mesajların yalnız ikinizin cihazlarında açılır.
-- **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
+- **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir. Üyeleri görür, yönetici atar, üye çıkarır ve grubun adını değiştirirsin.
 - **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
 - **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
 - **Yanıtla, düzelt, tepki ver.** Mesaja dokun: emojiyle tepki ver, alıntılayarak yanıtla veya kendi mesajını düzenle.
@@ -42,9 +46,21 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 
 ## İlk mesajını gönder
 
-1. **Turna’yı kur.** Linux x86_64 arşivini boş bir klasöre çıkar. O klasörde terminal açıp `./install.sh` çalıştır ve uygulama menüsünden **Turna**’yı aç. Android 8 ve üzeri ARM64 telefonlarda APK’yı indirip aç ve kurulumu onayla.
+1. **Turna’yı kur.** Dosyanı aşağıdaki [Kurulum](#kurulum) bölümünden seç.
 2. **Giriş yap veya hesap aç.** Hesabın yoksa **Yeni hesap aç**’a dokun, sunucunu seç, bir ad ve parola belirle. Hesabın varsa adresini (`ad@ornek.org`) ve parolanı gir. Hesabın jabber.de, uuxo.net, movim.eu veya TurnaChat’teyse sunucuyu seçip yalnız adını yazman yeterli.
 3. **Bir kişi seç.** **Kişiler**’e geç. Listede yoksa tam XMPP adresini yazıp **Kişilere ekle**’ye veya doğrudan **Sohbet aç**’a bas. Mesajını **Gönder** veya Enter ile yolla.
+
+## Kurulum
+
+| Cihaz | Ne yapacaksın? |
+|---|---|
+| **Linux** (x86_64) | [AppImage](https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage)’ı indir, dosyaya çalıştırma izni ver ve aç: `chmod +x Turna-x86_64.AppImage`. Kurulum istemez. |
+| **Linux**, menüye kurarak | [Arşivi](https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz) boş bir klasöre çıkar, içinde `./install.sh` çalıştır. |
+| **Windows** 10 (1809) ve üzeri, 64 bit | [Kurulum dosyasını](https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe) indirip aç. Yönetici izni istemez. |
+| **Android** 8 ve üzeri, ARM64 | [APK](https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk)’yı indirip aç ve kurulumu onayla. |
+
+- Linux dosyaları glibc 2.35 ve sonrasıyla çalışır: Ubuntu 22.04, Debian 12 ve daha yenileri.
+- Windows, yayıncıyı tanımadığını söyleyen mavi bir uyarı gösterebilir, çünkü kurulum dosyasında ücretli bir yayıncı sertifikası yok. **Ek bilgi**, sonra **Yine de çalıştır**’a bas. Dosyayı yalnız buradan indir.
 
 ## Kişiler
 
@@ -76,6 +92,35 @@ Mesajlar bu cihazda, anahtarı parola anahtarlığında (Android’de Keystore k
 
 Var olan bir gruba girmek için tam adresini (`grup@konferans.ornek.org`) yazıp **Gruba katıl**’a bas. Sonradan birini çağırmak için grubu açıp **Davet et**’i kullan. Parolalı gruplar henüz desteklenmiyor.
 
+Üyeleri görmek için grubu açıp sağ üstteki bilgi düğmesine dokun.
+
+| Yetki | Yapabilecekleri |
+|---|---|
+| **Kurucu** | Grubun adını değiştirir, yönetici ve kurucu atar, herkesi çıkarır. Kurucu başka bir kurucuyu Turna’dan çıkaramaz. |
+| **Yönetici** | Üyeleri çıkarır. |
+| **Üye** | Yazar ve üyeleri görür. |
+
+- Yetkili olduğun üyeye dokununca seçenekler açılır.
+- Çıkarılan kişi davet edilmeden geri giremez ve sonraki mesajları okuyamaz. Eski mesajlar onun cihazında kalır.
+
+## Profil fotoğrafı
+
+**Ayarlar**’ın başındaki **Fotoğraf seç**’e bas. Turna fotoğrafı ortasından kare keser, küçültür ve konum gibi gizli bilgileri siler. **Kaldır** ile silersin.
+
+Fotoğrafını seni kişilerine ekleyenler görür (XEP-0084). Fotoğraf uçtan uca şifreli değildir, sunucun da görebilir.
+
+## Kişi engelleme
+
+Sohbeti aç, sağ üstteki bilgi düğmesine dokun, **Engelle**’yi seç ve onayla. Aynı yerden veya sohbetin altından engeli kaldırabilirsin.
+
+- Engeli sunucun uygular (XEP-0191), bu yüzden diğer cihazlarında da geçerlidir. Sunucun desteklemiyorsa Turna bunu söyler.
+- Karşı tarafa engellendiği bildirilmez ama mesajlarının iletilmediğini fark edebilir.
+- Ortak gruplarda yazdıkları görünmeye devam eder.
+
+## Sohbet sabitleme
+
+Sohbeti aç, sağ üstteki bilgi düğmesine dokun ve **Sohbeti başa sabitle**’yi aç. Sabitlediğin sohbetler listenin başında, iğne simgesiyle durur. Sabitleme yalnız o cihazda geçerlidir.
+
 ## Uçtan uca şifreleme
 
 Turna, Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu (XEP-0384, `eu.siacs.conversations.axolotl`) konuşur.
@@ -90,7 +135,7 @@ Turna, Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu (XEP-0384,
 
 ## Cihazların arasında
 
-Linux’ta ve Android’de aynı hesapla giriş yapman yeterli, ayrıca bir ayar yok.
+Cihazlarında aynı hesapla giriş yapman yeterli, ayrıca bir ayar yok.
 
 - Bir cihazdan yazdığın mesaj diğerinde de görünür.
 - Bir cihazda okuduğun sohbet diğerinde de okunmuş sayılır, bildirimi kalkar.
@@ -106,7 +151,7 @@ Yazı kutusu boşken sağdaki mikrofona dokun. **Durdur** kaydı bitirir ve önc
 - Mikrofon yalnız kayıt sırasında açıktır. Android’de uygulamadan çıkarsan kayıt durur, o ana kadarki bölüm seni bekler.
 - Gelen ses sen dokununca iner. Çözülmüş hâli cihazında dosya olarak saklanmaz.
 - Kayıt AAC (`.m4a`) biçimindedir. Opus, MP3 ve AMR gibi biçimlerde gelen sesler de çalar.
-- Linux’ta kayıt ve çalma için `ffmpeg` gerekir.
+- Linux’ta kayıt ve çalma için `ffmpeg` gerekir. Windows’ta ek bir şey gerekmez.
 
 ## Dosya ve video
 
@@ -154,14 +199,16 @@ Hepsi ücretsizdir. İlk üçü Turna’dan bağımsız işletilir. TurnaChat’
 
 ## Arka planda
 
-- **Android** bağlantıyı açık tutmak için kalıcı, sessiz bir bildirim gösterir. Uygulamayı son kullanılanlardan silsen de mesajlar gelir. Telefon uyurken gecikme olmaması için **Ayarlar**’daki **Arka plana izin ver** düğmesine dokun. Telefonu yeniden başlattığında Turna’yı bir kez açman gerekir.
+- **Android** bağlantıyı açık tutmak için kalıcı, sessiz bir bildirim gösterir. Uygulamayı son kullanılanlardan silsen de mesajlar gelir. Telefon uyurken gecikme olmaması için **Ayarlar**’daki **Arka plana izin ver** düğmesine dokun. Telefonu yeniden başlatınca veya Turna güncellenince bağlantı kendiliğinden kurulur.
 - **Linux** pencereyi kapattığında sistem tepsisinde çalışmayı sürdürür. Tamamen kapatmak için tepsi menüsündeki **Kapat**’ı veya **Ayarlar**’daki **Turna’yı kapat**’ı kullan. Bildirimler için `notify-send`, fotoğraf ve dosya seçmek için `zenity` veya `kdialog`, sesli mesaj için `ffmpeg`, renkli emoji için Noto Color Emoji yazı tipi gerekir.
+- **Windows** pencereyi kapattığında görev çubuğundaki simgelerin arasında çalışmayı sürdürür. Kapatmak için simgeye sağ tıklayıp **Kapat**’ı seç.
 
 ## Bir sonraki açılışta
 
 Başarılı bir girişten sonra Turna son hesabını hatırlar. Uygulamayı yeniden açtığında adresini ve parolanı yazmadan aynı sunucuya bağlanırsın. İnternet bağlantısının kesilmesi kayıtlı hesabını silmez.
 
 - **Linux** giriş bilgilerini masaüstünün parola anahtarlığında tutar. Bunun için Secret Service ve `secret-tool` gerekir. Anahtarlığa erişilemezse Turna seni uyarır.
+- **Windows** giriş bilgilerini Kimlik Bilgileri Yöneticisi’nde tutar. Turna’yı kaldırmak hesabını ve geçmişini silmez, önce **Çıkış** yap.
 - **Android** giriş bilgilerini Android Keystore’daki bir anahtarla şifreleyerek uygulamanın özel alanına kaydeder.
 
 Paylaşılan bir cihazda işin bittiğinde **Ayarlar**’dan **Çıkış**’a bas. Bağlantı kurulamadıysa giriş ekranındaki **Kayıtlı hesabı unut** ile de hesabı kaldırabilirsin.
@@ -183,7 +230,7 @@ Turna ile sunucun arasındaki bağlantı her zaman STARTTLS ile şifrelenir. Uç
 <details>
 <summary>Giriş yapamıyorum. Sunucu adresini nereye yazmalıyım?</summary>
 
-Giriş ekranındaki **Sunucu ayarları** bölümüne sağlayıcının verdiği adresi yaz. Örneğin `xmpp.ornek.org:5222`. XMPP adresin aynı kalsın. Linux sunucuyu otomatik arar. Android varsayılan olarak hesabındaki alan adını ve 5222 bağlantı noktasını kullanır.
+Giriş ekranındaki **Sunucu ayarları** bölümüne sağlayıcının verdiği adresi yaz. Örneğin `xmpp.ornek.org:5222`. XMPP adresin aynı kalsın. Linux ve Windows sunucuyu otomatik arar. Android varsayılan olarak hesabındaki alan adını ve 5222 bağlantı noktasını kullanır.
 
 </details>
 
@@ -192,7 +239,7 @@ Giriş ekranındaki **Sunucu ayarları** bölümüne sağlayıcının verdiği a
 
 Turna açılışta ve açıkken altı saatte bir GitHub’da yeni sürüm arar. Giriş ekranından veya **Ayarlar**’dan elle de kontrol edebilirsin. Bu sorgu hesap bilgilerini ve mesajlarını içermez.
 
-Linux güncellemeyi doğrulayıp kurar. Yeni sürüm bir sonraki açılışta çalışır. Android 10 ve üzeri cihazlarda Turna yeni APK’yı indirip doğrular. **Kur** düğmesine dokunup Android’in onay ekranını izle. Android 8 ve 9’da düğme indirme bağlantısını tarayıcıda açar.
+Linux ve Windows güncellemeyi doğrulayıp kurar, AppImage de kendini yeniler. Yeni sürüm bir sonraki açılışta çalışır. Android 10 ve üzeri cihazlarda Turna yeni APK’yı indirip doğrular. **Kur** düğmesine dokunup Android’in onay ekranını izle. Android 8 ve 9’da düğme indirme bağlantısını tarayıcıda açar.
 
 Uygulama açılmıyorsa yukarıdaki bağlantıdan güncel APK’yı indirip mevcut kurulumun üzerine yükleyebilirsin.
 

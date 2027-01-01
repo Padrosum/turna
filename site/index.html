@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Turna: Linux ve Android için XMPP sohbet uygulaması</title>
-<meta name="description" content="Turna, Linux ve Android için Türkçe bir XMPP sohbet uygulaması. Bire bir ve gruplarda yazış, sesli mesaj ve dosya gönder, sunucunu kendin seç.">
+<title>Turna: Linux, Windows ve Android için XMPP sohbet uygulaması</title>
+<meta name="description" content="Turna, Linux, Windows ve Android için Türkçe bir XMPP sohbet uygulaması. Bire bir ve gruplarda yazış, sesli mesaj ve dosya gönder, sunucunu kendin seç.">
 <meta name="theme-color" content="#f5d6b3">
 <link rel="icon" href="img/turna.svg" type="image/svg+xml">
 <link rel="preload" href="font/Padros-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="stil.css?v=2">
+<link rel="stylesheet" href="stil.css?v=3">
 <script>
 try{var t=localStorage.getItem("turna-tema")}catch(e){}
 document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark)").matches?"gece":"gunduz");
@@ -46,10 +46,11 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
   </div>
   <div class="soz">
     <h1>Mesajlaş, sunucunu kendin&nbsp;seç.</h1>
-    <p>Turna, Linux ve Android için Türkçe bir sohbet uygulaması. XMPP kullanır: farklı sunuculardaki, farklı uygulamalardaki insanlarla yazışabilirsin.</p>
+    <p>Turna, Linux, Windows ve Android için Türkçe bir sohbet uygulaması. XMPP kullanır: farklı sunuculardaki, farklı uygulamalardaki insanlarla yazışabilirsin.</p>
     <div class="indir">
       <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Android için indir<small>Android 8 ve üzeri, ARM64</small></a>
-      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Linux için indir<small>x86_64 arşivi</small></a>
+      <a class="dugme" data-os="windows" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe">Windows için indir<small>Windows 10 ve üzeri, 64 bit</small></a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage">Linux için indir<small>AppImage, x86_64</small></a>
     </div>
   </div>
 </section>
@@ -58,12 +59,12 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
   <div class="yansima" aria-hidden="true"><svg viewBox="0 0 240 300"><path d="M20 0h200l-46 9 40 8-62 8 36 9-50 8 30 10-44 9 52 10-34 12 22 14-40 12 26 18-34 14 18 22-22 18 12 30-10 40-8-40 10-30-24-18 20-22-36-14 28-18-42-12 24-14-38-12 54-10-48-9 34-10-54-8 40-9-66-8 44-8z"/></svg></div>
   <figure class="ekran">
     <div class="pencere">
-      <img class="g" src="img/masaustu.webp" width="2360" height="1378" alt="Turna bilgisayarda: solda sohbet listesi, sağda Ada ile yanıtlı ve tepkili bir yazışma">
-      <img class="k" src="img/masaustu-gece.webp" width="2360" height="1378" alt="Turna bilgisayarda, karanlık temada aynı yazışma">
+      <img class="g" src="img/masaustu.webp?v=3" width="2360" height="1378" alt="Turna bilgisayarda: solda sohbet listesi, sağda Ada ile yanıtlı ve tepkili bir yazışma">
+      <img class="k" src="img/masaustu-gece.webp?v=3" width="2360" height="1378" alt="Turna bilgisayarda, karanlık temada aynı yazışma">
     </div>
     <div class="telefon">
-      <img class="g" src="img/telefon.webp" width="760" height="1400" alt="Aynı yazışma telefonda, tüm ekranı kaplıyor">
-      <img class="k" src="img/telefon-gece.webp" width="760" height="1400" alt="Aynı yazışma telefonda, karanlık temada">
+      <img class="g" src="img/telefon.webp?v=3" width="760" height="1400" alt="Aynı yazışma telefonda, tüm ekranı kaplıyor">
+      <img class="k" src="img/telefon-gece.webp?v=3" width="760" height="1400" alt="Aynı yazışma telefonda, karanlık temada">
     </div>
     <figcaption>Aynı hesap, iki cihazda. Birinde yazdığın diğerinde görünür, birinde okuduğun diğerinde okunmuş sayılır.</figcaption>
   </figure>
@@ -96,15 +97,16 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
 
   <div class="ic ikili">
     <div class="telefon tek">
-      <img class="g" loading="lazy" src="img/grup.webp" width="760" height="1400" alt="Kuş gözlemi adlı grupta mesajlar ve bir fotoğraf">
-      <img class="k" loading="lazy" src="img/grup-gece.webp" width="760" height="1400" alt="Kuş gözlemi grubu karanlık temada">
+      <img class="g" loading="lazy" src="img/grup.webp?v=3" width="760" height="1400" alt="Kuş gözlemi adlı grupta mesajlar ve bir fotoğraf">
+      <img class="k" loading="lazy" src="img/grup-gece.webp?v=3" width="760" height="1400" alt="Kuş gözlemi grubu karanlık temada">
     </div>
     <div>
       <h2>Kalabalıkken de, internet yokken de</h2>
       <dl>
-        <dt>Gruplar</dt><dd>Bir ad ver, kişileri seç, grup hazır. Hiçbir yerde listelenmez, yalnız davet ettiklerin girer.</dd>
+        <dt>Gruplar</dt><dd>Bir ad ver, kişileri seç, grup hazır. Hiçbir yerde listelenmez, yalnız davet ettiklerin girer. Yönetici atar, üye çıkarır, adını değiştirirsin.</dd>
+        <dt>Kişiler</dt><dd>Profil fotoğrafını koy, önemli sohbetleri başa sabitle, istemediğini engelle.</dd>
         <dt>Geçmiş</dt><dd>Mesajların cihazında şifreli durur, bağlantı olmadan açılır ve aranır. Parolalı yedekle başka cihaza taşırsın.</dd>
-        <dt>Bildirim</dt><dd>Uygulamayı kapatsan da yeni mesajdan haberin olur. Kopan bağlantıyı Turna kendisi kurar.</dd>
+        <dt>Bildirim</dt><dd>Uygulamayı kapatsan da yeni mesajdan haberin olur. Telefonu yeniden başlatsan da Turna bağlantıyı kendisi kurar.</dd>
         <dt>Görünüm</dt><dd>Aydınlık ve karanlık tema, dört renk, dört yazı boyutu.</dd>
       </dl>
     </div>
@@ -142,7 +144,7 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
   <div class="ic">
     <h2>İlk mesajına üç adım</h2>
     <ol class="adim">
-      <li><h3>Kur</h3><p>Android’de APK’yı indirip aç ve kurulumu onayla. Linux’ta arşivi boş bir klasöre çıkar, içinde <code>./install.sh</code> çalıştır.</p></li>
+      <li><h3>Kur</h3><p>Android’de APK’yı indirip aç ve kurulumu onayla. Windows’ta kurulum dosyasını aç. Linux’ta AppImage dosyasına çalıştırma izni verip aç.</p></li>
       <li><h3>Hesap aç veya gir</h3><p>Hesabın yoksa Yeni hesap aç’a dokun, sunucunu seç, ad ve parola belirle. Telefon numarası istenmez. XMPP hesabın varsa onunla gir.</p></li>
       <li><h3>Yaz</h3><p>Kişiler’e arkadaşının adresini ekle. Adresler <!--email_off--><code>ad@ornek.org</code><!--/email_off--> biçimindedir, sunucularınız farklı olabilir.</p></li>
     </ol>
@@ -159,9 +161,11 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
     <h2 class="ara">Sık sorulanlar</h2>
     <div class="sss">
       <details><summary>Turna ücretli mi?</summary><p>Hayır. Turna ücretsiz ve özgür yazılım. Kaynak kodu GitHub’da, GPL 3.0 lisansıyla açık.</p></details>
-      <details><summary>Yeni sürümler nasıl geliyor?</summary><p>Turna yeni sürümü kendisi arar. Linux’ta indirip kurar, bir sonraki açılışta geçerli olur. Android 10 ve üzerinde indirir, kurulum için senden onay ister. Android 8 ve 9’da indirme bağlantısını tarayıcıda açar.</p></details>
+      <details><summary>Yeni sürümler nasıl geliyor?</summary><p>Turna yeni sürümü kendisi arar. Linux ve Windows’ta indirip kurar, bir sonraki açılışta geçerli olur. Android 10 ve üzerinde indirir, kurulum için senden onay ister. Android 8 ve 9’da indirme bağlantısını tarayıcıda açar.</p></details>
       <details><summary>Parolamı unutursam ne olur?</summary><p>Turna parolanı geri getiremez, bu yüzden bir yere kaydet. Hesabın seçtiğin sunucudadır.</p></details>
-      <details><summary>Windows veya iPhone sürümü var mı?</summary><p>Şimdilik yok. Oradaki arkadaşların başka bir XMPP uygulaması kullanıp seninle yine yazışabilir.</p></details>
+      <details><summary>Windows neden uyarı gösteriyor?</summary><p>Kurulum dosyasında ücretli bir yayıncı sertifikası yok, Windows da tanımadığı yayıncılar için uyarır. Ek bilgi’ye, sonra Yine de çalıştır’a bas. Dosyayı yalnız bu sayfadan veya GitHub’dan indir.</p></details>
+      <details><summary>Linux’ta menüye nasıl kurarım?</summary><p><a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Arşivi</a> boş bir klasöre çıkar, içinde <code>./install.sh</code> çalıştır. Linux dosyaları Ubuntu 22.04, Debian 12 ve daha yeni dağıtımlarda çalışır.</p></details>
+      <details><summary>iPhone sürümü var mı?</summary><p>Şimdilik yok. Oradaki arkadaşların başka bir XMPP uygulaması kullanıp seninle yine yazışabilir.</p></details>
     </div>
   </div>
 </section>
@@ -172,7 +176,8 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
     <p class="son">Gölün dibine geldin. Yukarıda biri mesajını bekliyor olabilir.</p>
     <div class="indir">
       <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Android için indir</a>
-      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Linux için indir</a>
+      <a class="dugme" data-os="windows" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe">Windows için indir</a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage">Linux için indir</a>
     </div>
     <ul>
       <li><a href="https://github.com/Padrosum/turna">Kaynak kodu</a></li>
@@ -187,7 +192,7 @@ const kok=document.documentElement,dugme=document.getElementById("tema");
 function yaz(){const g=kok.dataset.tema=="gece";dugme.textContent=g?"Gündüzü getir":"Geceyi getir";document.querySelector("meta[name=theme-color]").content=g?"#13272d":"#f5d6b3"}
 function cevir(){kok.dataset.tema=kok.dataset.tema=="gece"?"gunduz":"gece";try{localStorage.setItem("turna-tema",kok.dataset.tema)}catch(e){}yaz()}
 dugme.onclick=cevir;document.querySelector(".sahne").onclick=e=>{if(e.target.matches(".gunes,.ay"))cevir()};yaz();
-kok.dataset.os=/Android/.test(navigator.userAgent)?"android":/Linux/.test(navigator.userAgent)?"linux":"";
+kok.dataset.os=/Android/.test(navigator.userAgent)?"android":/Windows/.test(navigator.userAgent)?"windows":/Linux/.test(navigator.userAgent)?"linux":"";
 </script>
 </body>
 </html>
