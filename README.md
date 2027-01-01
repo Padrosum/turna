@@ -207,7 +207,7 @@ Sunucunun dosya yüklemeyi (XEP-0363) desteklemesi gerekir. Desteklemiyorsa Turn
 
 ## Lisans
 
-Turna özgür yazılımdır, [GNU GPL 3.0](LICENSE) ile dağıtılır. Kullanabilir, inceleyebilir, değiştirebilir ve paylaşabilirsin. Değiştirdiğin sürümü dağıtırsan kaynak kodunu da aynı lisansla vermelisin. Web sayfasındaki Familjen Grotesk yazı tipi [SIL OFL](site/font/OFL.txt) lisanslıdır.
+Turna özgür yazılımdır, [GNU GPL 3.0](LICENSE) ile dağıtılır. Kullanabilir, inceleyebilir, değiştirebilir ve paylaşabilirsin. Değiştirdiğin sürümü dağıtırsan kaynak kodunu da aynı lisansla vermelisin. Yazı tipi [Padros](https://github.com/Padrosum/padros-font) da GPL 3.0 lisanslıdır.
 
 ---
 
