@@ -33,7 +33,7 @@ mod storage {
             "application",
             "dev.padros.turna",
             "purpose",
-            if cfg!(test) {
+            if cfg!(any(test, feature = "tls-test")) {
                 "session-test"
             } else {
                 "session-v1"
@@ -117,7 +117,11 @@ pub fn worker(
         if cfg!(feature = "preview") {
             return;
         }
-        let _ = events.send(match load(&platform) {
+        let send = |event| {
+            let _ = events.send(event);
+            crate::shared::wake();
+        };
+        send(match load(&platform) {
             Ok(login) => Event::Loaded(login),
             Err(_) => Event::Failed("Kayıtlı hesap okunamadı. Tekrar giriş yapabilirsin."),
         });
@@ -137,7 +141,7 @@ pub fn worker(
                     }
                 },
             };
-            let _ = events.send(event);
+            send(event);
         }
     });
     (tx, results, worker)

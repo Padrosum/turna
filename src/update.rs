@@ -107,7 +107,7 @@ pub fn cli() -> Result<()> {
 }
 
 #[cfg(target_os = "android")]
-pub type Platform = slint::android::AndroidApp;
+pub type Platform = crate::system::Context;
 #[cfg(target_os = "linux")]
 pub type Platform = ();
 

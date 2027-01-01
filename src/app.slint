@@ -1,17 +1,19 @@
 import { ScrollView } from "std-widgets.slint";
-export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string }
-export struct Entry { body:string, own:bool, time:string }
+export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool }
+export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string }
 component Ink inherits Text { color:#103e40; font-size:15px; vertical-alignment:center; overflow:elide; }
 component Hint inherits Ink { color:#536c68; font-size:13px; }
 component Action inherits Rectangle {
  in property <string> label;
  in property <bool> subtle;
+ in property <image> icon;
  callback clicked;
  accessible-role:button; accessible-label:label; accessible-action-default=>{clicked();}
- min-height:46px; preferred-height:46px; min-width:caption.preferred-width + 26px;
+ min-height:46px; preferred-height:46px; max-height:46px; max-width:icon.width>0 ? 46px : 9999px; min-width:icon.width>0 ? 46px : caption.preferred-width + 26px;
  background: touch.pressed ? #ceded6 : subtle ? (touch.has-hover ? #e4ede6 : transparent) : touch.has-hover ? #226460 : #103e40;
  border-radius:10px;
- caption:=Ink { text:root.label; horizontal-alignment:center; color:root.subtle || touch.pressed ? #103e40 : #fffdf7; font-weight:600; }
+ if icon.width>0: Image { source:root.icon; width:24px; height:24px; }
+ caption:=Ink { visible:root.icon.width==0; width:100%; text:root.label; horizontal-alignment:center; color:root.subtle || touch.pressed ? #103e40 : #fffdf7; font-weight:600; }
  touch:=TouchArea { mouse-cursor:pointer; clicked=>{root.clicked();} }
 }
 component Field inherits Rectangle {
@@ -20,10 +22,20 @@ component Field inherits Rectangle {
  in property <bool> secret;
  callback enter;
  forward-focus:edit;
- min-height:48px; preferred-height:48px; min-width:40px;
+ min-height:48px; preferred-height:48px; max-height:48px; min-width:40px;
  background:white; border-width:1px; border-color:edit.has-focus ? #286e66 : #c6d3cb; border-radius:10px;
  if value=="": Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px; }
  edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:#103e40; font-size:16px; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} }
+}
+export component Tray inherits SystemTrayIcon {
+ icon:@image-url("bird.svg"); tooltip:"Turna"; title:"Turna";
+ callback open();
+ callback quit();
+ clicked=>{root.open();}
+ Menu {
+  MenuItem {title:"Turna'yı aç";activated=>{root.open();}}
+  MenuItem {title:"Kapat";activated=>{root.quit();}}
+ }
 }
 export component Turna inherits Window {
  title:"Turna"; preferred-width:980px; preferred-height:690px; min-width:308px; min-height:260px;
@@ -50,6 +62,25 @@ export component Turna inherits Window {
  in-out property <string> apk;
  in-out property <bool> installed;
  in-out property <bool> checking;
+ in-out property <string> detail;
+ in-out property <string> notice;
+ in-out property <bool> linked;
+ in-out property <bool> group;
+ in-out property <bool> joined;
+ in-out property <bool> inviting;
+ in-out property <bool> leaving;
+ in-out property <bool> sending;
+ in-out property <bool> desktop;
+ in-out property <bool> restricted;
+ in-out property <bool> viewing;
+ private property <image> viewed;
+ callback join(string);
+ callback leave();
+ callback invite(string);
+ callback pick();
+ callback fetch(string);
+ callback exempt();
+ callback quit();
  callback upgrade();
  callback login();
  callback cancel();
@@ -95,10 +126,21 @@ export component Turna inherits Window {
     padding:14px; spacing:12px;
     HorizontalLayout {spacing:8px; Image {source:@image-url("bird.svg");width:32px;height:40px;} Ink {text:"Turna"; font-weight:800;font-size:24px;horizontal-stretch:1;} Action {label:"Çıkış";subtle:true;clicked=>{root.cancel();}}}
     Hint {text:root.account; }
-    Action {subtle:true;label:root.release-text;clicked=>{root.upgrade();}}
-    HorizontalLayout {spacing:6px;
-     Field {value <=> root.target;hint:"Yeni sohbet · ad@sunucu";horizontal-stretch:1;enter=>{root.open(root.target);}}
-     Action {label:"Aç";clicked=>{root.open(root.target);}}
+    if !root.linked: Hint {text:"Bağlantı bekleniyor…";color:#a43522;}
+    HorizontalLayout {
+     Action {subtle:true;label:root.release-text;horizontal-stretch:1;clicked=>{root.upgrade();}}
+     if root.desktop: Action {subtle:true;label:"Kapat";clicked=>{root.quit();}}
+    }
+    if root.restricted: VerticalLayout {spacing:4px;
+     Hint {text:"Pil tasarrufu, telefon uyurken bildirimleri geciktirebilir.";wrap:word-wrap;}
+     Action {subtle:true;label:"Arka plana izin ver";clicked=>{root.exempt();}}
+    }
+    VerticalLayout {spacing:6px;
+     Field {value <=> root.target;hint:"ad@sunucu veya grup adı";enter=>{root.open(root.target);}}
+     HorizontalLayout {spacing:6px;
+      Action {label:"Sohbet aç";horizontal-stretch:1;clicked=>{root.open(root.target);}}
+      Action {subtle:true;label:"Gruba katıl";horizontal-stretch:1;clicked=>{root.join(root.target);}}
+     }
     }
     if root.info!="" && root.active=="": Hint { text:root.info; color:#a43522; wrap:word-wrap; }
     if root.people.length==0: Hint {text:"Başlamak için bir XMPP adresi gir.";wrap:word-wrap;}
@@ -108,7 +150,7 @@ export component Turna inherits Window {
       for p in root.people: Rectangle {
        height:68px; background:p.id==root.active ? #d4e5dc : tap.has-hover ? #e5ebe3 : transparent; border-radius:11px;
        HorizontalLayout {padding:9px;spacing:10px;
-        Rectangle {width:42px;height:42px;border-radius:21px;background:#f6dac4;Ink{text:p.initial;horizontal-alignment:center;color:#943924;font-weight:700;font-size:18px;}}
+        Rectangle {width:42px;height:42px;border-radius:21px;background:p.group ? #cfe0ea : #f6dac4;Ink{text:p.initial;horizontal-alignment:center;color:p.group ? #1f4d66 : #943924;font-weight:700;font-size:18px;}}
         VerticalLayout {horizontal-stretch:1; Ink {text:p.title;font-weight:650;} Hint {text:p.preview;}}
         VerticalLayout { Hint {text:p.time;} Ink {text:p.badge;color:#ac3924; font-weight:700;horizontal-alignment:right;} }
        }
@@ -129,7 +171,21 @@ export component Turna inherits Window {
    padding:14px;spacing:10px;
    HorizontalLayout {spacing:8px;
     if !root.wide: Action {label:"Geri";subtle:true;clicked=>{root.open("");}}
-    VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.active;}}
+    VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.detail;}}
+    if root.wide && root.group: HorizontalLayout {spacing:4px;alignment:end;
+     if root.joined && !root.leaving: Action {subtle:true;label:root.inviting ? "Vazgeç" : "Davet et";clicked=>{root.inviting=!root.inviting;}}
+     if root.leaving: Action {subtle:true;label:"Vazgeç";clicked=>{root.leaving=false;}}
+     Action {subtle:!root.leaving;label:root.leaving ? "Gruptan ayrıl" : "Ayrıl";clicked=>{if root.leaving {root.leaving=false;root.leave();}else{root.inviting=false;root.leaving=true;}}}
+    }
+   }
+   if !root.wide && root.group: HorizontalLayout {spacing:4px;alignment:end;
+     if root.joined && !root.leaving: Action {subtle:true;label:root.inviting ? "Vazgeç" : "Davet et";clicked=>{root.inviting=!root.inviting;}}
+     if root.leaving: Action {subtle:true;label:"Vazgeç";clicked=>{root.leaving=false;}}
+     Action {subtle:!root.leaving;label:root.leaving ? "Gruptan ayrıl" : "Ayrıl";clicked=>{if root.leaving {root.leaving=false;root.leave();}else{root.inviting=false;root.leaving=true;}}}
+    }
+   if root.inviting: HorizontalLayout {spacing:8px;
+    guest:=Field {hint:"Davet edilecek kişi · ad@sunucu";horizontal-stretch:1;enter=>{root.invite(self.value);}}
+    Action {label:"Davet et";clicked=>{root.invite(guest.value);}}
    }
    Rectangle {height:1px;background:#dbe2d9;}
    if root.lines.length==0: Hint {text:"Bu oturumda henüz mesaj yok.";horizontal-alignment:center;}
@@ -141,23 +197,40 @@ export component Turna inherits Window {
      for m in root.lines: Rectangle {
       height:bubble.height;
       bubble:=Rectangle {
-       width:min(parent.width * 0.84,max(78px,body.preferred-width + 28px));
+       property <bool> shot:m.photo.width>0;
+       width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : 220px),who.preferred-width + 28px));
        height:content.preferred-height; x:m.own ? parent.width - self.width : 0px;
        border-radius:15px; background:m.own ? #114947 : #e7ede6;
        content:=VerticalLayout { padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:7px;spacing:3px;
-        body:=Text {text:m.body;wrap:word-wrap;color:m.own ? #ffffff : #133734;font-size:16px;}
+        who:=Text {text:m.sender;visible:m.sender!="";height:m.sender=="" ? 0px : self.preferred-height;overflow:elide;font-size:13px;font-weight:700;color:#a13d25;}
+        if shot: Image {
+         source:m.photo;image-fit:contain;height:min(self.width * m.photo.height / m.photo.width,380px);
+         accessible-role:button;accessible-label:"Fotoğrafı büyüt";accessible-action-default=>{big.clicked();}
+         big:=TouchArea {mouse-cursor:pointer;clicked=>{root.viewed=m.photo;root.viewing=true;}}
+        }
+        if m.link!="" && !shot: Action {subtle:!m.own;label:m.status;clicked=>{root.fetch(m.link);}}
+        body:=Text {visible:m.link=="";height:m.link=="" ? self.preferred-height : 0px;text:m.body;wrap:word-wrap;color:m.own ? #ffffff : #133734;font-size:16px;}
         Text {text:m.time;horizontal-alignment:right;font-size:11px;color:m.own ? #c0dbd5 : #526965;}
        }
       }
      }
     }
    }
-   if root.info!="": Hint {text:root.info;color:#a43522;wrap:word-wrap;}
-   HorizontalLayout {spacing:8px;
+   if root.info!="": Hint {text:root.info;color:root.info==root.notice ? #1f6b55 : #a43522;wrap:word-wrap;}
+   if root.sending: Hint {text:"Fotoğraf gönderiliyor…";}
+   if !root.joined: Action {label:"Gruba katıl";clicked=>{root.join(root.active);}}
+   if root.joined: HorizontalLayout {spacing:8px;
+    Action {subtle:true;icon:@image-url("photo.svg");label:"Fotoğraf gönder";clicked=>{if !root.sending {root.pick();}}}
     Field {value <=> root.draft;hint:"Mesaj yaz";horizontal-stretch:1;enter=>{root.send();}}
     Action {label:"Gönder";clicked=>{root.send();}}
    }
   }
+ }
+ if viewing: Rectangle {
+  background:#0c1f20f2;
+  Image {source:root.viewed;image-fit:contain;width:100%;height:100%;}
+  TouchArea {clicked=>{root.viewing=false;}}
+  Action {x:14px;y:14px;width:self.min-width;height:46px;label:"Kapat";clicked=>{root.viewing=false;}}
  }
 }
 }

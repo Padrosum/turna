@@ -1,28 +1,9 @@
 // Android 10+ MediaStore handles read grants for the system installer.
-use crate::update::Platform;
-use jni::{
-    JNIEnv, JavaVM,
-    objects::{JObject, JString, JValue},
-};
+use crate::{system::with_env, update::Platform};
+use jni::objects::{JObject, JString, JValue};
 use std::io::Write;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MIME: &str = "application/vnd.android.package-archive";
-
-pub(crate) fn with_env<T>(
-    app: &Platform,
-    f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>,
-) -> Result<T> {
-    // AndroidApp owns the VM and activity for this call. Use a local reference
-    // inside a bounded frame, never transfer a JNIEnv between threads.
-    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
-    let mut env = vm.attach_current_thread()?;
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let result = env.with_local_frame(48, |env| f(env, &activity));
-    if env.exception_check()? {
-        env.exception_clear()?;
-    }
-    result
-}
 
 pub fn stage(
     app: &Platform,

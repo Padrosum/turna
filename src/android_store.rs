@@ -1,5 +1,5 @@
 use super::*;
-use crate::installer::with_env;
+use crate::system::{files_dir, with_env};
 use jni::{
     JNIEnv,
     objects::{JByteArray, JObject, JValue},
@@ -8,8 +8,7 @@ use std::{io::Write, path::PathBuf};
 
 const ALIAS: &str = "dev.padros.turna.session.v1";
 fn path(app: &Platform) -> Result<PathBuf> {
-    let dir = app.internal_data_path().ok_or("Özel dizin bulunamadı")?;
-    Ok(dir.join("session.v1"))
+    Ok(files_dir(app)?.join("session.v1"))
 }
 fn keystore<'a>(env: &mut JNIEnv<'a>) -> Result<JObject<'a>> {
     let provider = env.new_string("AndroidKeyStore")?;
