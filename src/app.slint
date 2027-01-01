@@ -118,10 +118,10 @@ component FileRow inherits Rectangle {
  }
  tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
-/// Turna'nın kendi sunucusu. Hesap yalnız davetle açılır. Alan adı alınınca `host` değişir.
+/// Turna'nın kendi sunucusu. Hesap yalnız davetle açılır.
 export global Ours {
  out property <string> name:"TurnaChat";
- out property <string> host:"151.145.60.84";
+ out property <string> host:"turnachat.duckdns.org";
 }
 /// Hesap açılabilen sunucular, önerilen başta.
 component Servers inherits VerticalLayout {

@@ -193,9 +193,9 @@ Sunucun mesajın kopyasını arşivinde tutmayı sürdürebilir. Gönderilmiş f
 | **jabber.de** (önerilen) | Turna’nın içinden | [jabber.de](https://www.jabber.de/datenschutz/) |
 | **uuxo.net** | Turna’nın içinden | [uuxo.net](https://uuxo.net/datenschutz) |
 | **movim.eu** | Kendi sitesinden, Turna sayfayı açar | [join.movim.eu](https://join.movim.eu/account/register) |
-| **TurnaChat** (`151.145.60.84`) | Turna’nın içinden, yalnız davetle | Turna’nın kendi sunucusu |
+| **TurnaChat** (`turnachat.duckdns.org`) | Turna’nın içinden, yalnız davetle | Turna’nın kendi sunucusu |
 
-Hepsi ücretsizdir. İlk üçü Turna’dan bağımsız işletilir. TurnaChat’te hesap açarken sana verilen tek kullanımlık davet bağlantısını **Davet** alanına yapıştır. TurnaChat adresleri şimdilik `ad@151.145.60.84` biçimindedir. Farklı sunuculardaki hesaplar birbiriyle yazışabilir. Parolanı unutursan Turna geri getiremez, bu yüzden bir yere kaydet.
+Hepsi ücretsizdir. İlk üçü Turna’dan bağımsız işletilir. TurnaChat’te hesap açarken sana verilen tek kullanımlık davet bağlantısını **Davet** alanına yapıştır. TurnaChat adresleri `ad@turnachat.duckdns.org` biçimindedir. Eski `ad@151.145.60.84` hesapları çalışmayı sürdürür, onlarla tam adresini yazarak girersin. Farklı sunuculardaki hesaplar birbiriyle yazışabilir. Parolanı unutursan Turna geri getiremez, bu yüzden bir yere kaydet.
 
 ## Arka planda
 

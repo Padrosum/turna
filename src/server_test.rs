@@ -978,7 +978,7 @@ fn joins_turnachat() {
     let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
     let codes = std::env::var("TURNA_INVITES").unwrap();
     let codes: Vec<_> = codes.split_whitespace().collect();
-    let host = "151.145.60.84";
+    let host = "turnachat.duckdns.org";
     let open = |name: &str, code: &str| {
         let (out, rx) = mpsc::channel(8);
         let (tx, events) = std::sync::mpsc::channel();
