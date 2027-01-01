@@ -52,7 +52,7 @@ fn begin(
         server,
         patient: false,
         saved,
-        create: false,
+        create: None,
         vault,
     };
     launch(start, rx, tx, cancel);
@@ -650,7 +650,7 @@ fn creates_account() {
             server: std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
             patient: false,
             saved: false,
-            create: true,
+            create: Some(String::new()),
             vault: None,
         };
         launch(start, rx, tx, cancel);
@@ -965,9 +965,57 @@ fn public_servers_offer_accounts() {
     // movim.eu kaydı kendi sitesine yönlendirir, uygulama da orayı açar.
     for (server, offers) in [("jabber.de", true), ("uuxo.net", true), ("movim.eu", false)] {
         let jid = address(&format!("deneme@{server}")).unwrap();
-        let found = rt.block_on(registration(&connector, &jid));
+        let found = rt.block_on(registration(&connector, &jid, ""));
         assert_eq!(found.is_ok(), offers, "{server}: {:?}", found.err());
     }
+}
+/// TurnaChat'te davetle hesap açar, yazışır ve dosya gönderir. İki davet ister:
+/// `TURNA_INVITES="kod1 kod2"`. Açılan sinama1 ve sinama2 hesaplarını sonra sunucudan sil.
+#[test]
+#[ignore = "Gerçek sunucuda hesap açar"]
+fn joins_turnachat() {
+    #[allow(deprecated)]
+    let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
+    let codes = std::env::var("TURNA_INVITES").unwrap();
+    let codes: Vec<_> = codes.split_whitespace().collect();
+    let host = "151.145.60.84";
+    let open = |name: &str, code: &str| {
+        let (out, rx) = mpsc::channel(8);
+        let (tx, events) = std::sync::mpsc::channel();
+        let (_stop, cancel) = tokio::sync::oneshot::channel();
+        let start = Start {
+            jid: address(&format!("{name}@{host}")).unwrap(),
+            password: format!("{}-{}", random(), random()),
+            server: String::new(),
+            patient: false,
+            saved: false,
+            create: Some(code.into()),
+            vault: None,
+        };
+        launch(start, rx, tx, cancel);
+        User {
+            out,
+            events,
+            queue: Default::default(),
+            _stop,
+        }
+    };
+    let one = open("sinama1", codes[0]);
+    one.online();
+    open("sinama3", codes[0]).wait("kullanılmış davet", |u| {
+        matches!(u, Update::Closed(e) if e.contains("Davet geçersiz")).then_some(())
+    });
+    let two = open("sinama2", codes[1]);
+    two.online();
+    std::thread::sleep(Duration::from_secs(2)); // Yükleme alanı bulunsun.
+    let to = address(&format!("sinama2@{host}")).unwrap();
+    one.send(Cmd::Text(to.clone(), "merhaba".into()));
+    two.line("merhaba");
+    one.send(Cmd::File(to, "not.txt".into(), b"TurnaChat".to_vec()));
+    two.wait("dosya", |u| match u {
+        Update::Line(l) if l.text.starts_with("https://") => Some(()),
+        _ => None,
+    });
 }
 #[test]
 fn wrong_password_ends() {

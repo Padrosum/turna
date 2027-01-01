@@ -18,7 +18,7 @@ use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -132,6 +132,12 @@ fn account(text: &str, home: &str) -> Option<tokio_xmpp::jid::BareJid> {
         address(&format!("{text}@{home}"))
     }
 }
+/// Davet bağlantısındaki kod (XEP-0445). Yalnız kod yazılmışsa kendisi.
+fn invite(text: &str) -> &str {
+    let text = text.trim();
+    let code = text.split_once("preauth=").map_or(text, |(_, code)| code);
+    code.split([';', '&', '#']).next().unwrap_or_default()
+}
 /// Önerilen sunucuların hepsinde geçerli bir ad ve makul bir parola.
 fn check_new(name: &str, password: &str, again: &str) -> Result<(), &'static str> {
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c);
@@ -240,7 +246,7 @@ impl State {
         login: &session::Login,
         patient: bool,
         saved: bool,
-        create: bool,
+        create: Option<String>,
         dir: Option<std::path::PathBuf>,
     ) -> bool {
         let Some(jid) = address(&login.user) else {
@@ -866,7 +872,7 @@ fn resume(context: &system::Context) -> bool {
         login.key.clear();
     }
     let mut state = State::default();
-    let started = state.connect(&login, true, true, false, session::dir(context));
+    let started = state.connect(&login, true, true, None, session::dir(context));
     if started {
         parked.state = Some(state);
     }
@@ -967,12 +973,21 @@ pub fn run(platform: update::Platform) {
             w.set_info("Parolanı gir.".into());
             return;
         }
-        let create = w.get_creating() && !s.restoring;
-        if create {
+        let create =
+            (w.get_creating() && !s.restoring).then(|| invite(&w.get_invite_code()).to_owned());
+        if create.is_some() {
             let name = jid.node().map(|n| n.as_str()).unwrap_or_default();
             let again = w.get_password_again();
             if let Err(e) = check_new(name, &w.get_password(), &again) {
                 w.set_info(e.into());
+                return;
+            }
+            let ours = w.global::<Ours>().get_host() == jid.domain().as_str();
+            if ours && create.as_deref() == Some("") {
+                w.set_info(
+                    "Davet bağlantısını yapıştır. Davetin yoksa TurnaChat yöneticisinden iste."
+                        .into(),
+                );
                 return;
             }
         }
@@ -1470,6 +1485,13 @@ fn only_emoji(text: &str) -> bool {
     !text.trim().is_empty() && signs.clone().count() <= 24 && signs.clone().all(sign)
 }
 #[test]
+fn invite_codes() {
+    assert_eq!(invite(" xmpp:ornek.org?register;preauth=aB-_9 "), "aB-_9");
+    assert_eq!(invite("xmpp:ornek.org?register;preauth=aB9;ibr=y"), "aB9");
+    assert_eq!(invite("aB-_9"), "aB-_9");
+    assert_eq!(invite(" "), "");
+}
+#[test]
 fn emoji_messages() {
     assert!(only_emoji("❤️ 👨‍👩‍👧 🇹🇷"));
     assert!(!only_emoji("Selam 👋"));
@@ -1760,6 +1782,9 @@ fn preview(w: &Turna, s: &mut State) {
         ));
     }
     w.set_creating(mode.contains("create"));
+    if mode.contains("invite") {
+        w.set_provider(w.global::<Ours>().get_host());
+    }
     w.show().unwrap();
     if mode.contains("mobile") {
         w.window().set_size(slint::LogicalSize::new(380., 740.));

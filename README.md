@@ -43,7 +43,7 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 ## İlk mesajını gönder
 
 1. **Turna’yı kur.** Linux x86_64 arşivini boş bir klasöre çıkar. O klasörde terminal açıp `./install.sh` çalıştır ve uygulama menüsünden **Turna**’yı aç. Android 8 ve üzeri ARM64 telefonlarda APK’yı indirip aç ve kurulumu onayla.
-2. **Giriş yap veya hesap aç.** Hesabın yoksa **Yeni hesap aç**’a dokun, sunucunu seç, bir ad ve parola belirle. Hesabın varsa adresini (`ad@ornek.org`) ve parolanı gir. Hesabın jabber.de, uuxo.net veya movim.eu’daysa sunucuyu seçip yalnız adını yazman yeterli.
+2. **Giriş yap veya hesap aç.** Hesabın yoksa **Yeni hesap aç**’a dokun, sunucunu seç, bir ad ve parola belirle. Hesabın varsa adresini (`ad@ornek.org`) ve parolanı gir. Hesabın jabber.de, uuxo.net, movim.eu veya TurnaChat’teyse sunucuyu seçip yalnız adını yazman yeterli.
 3. **Bir kişi seç.** **Kişiler**’e geç. Listede yoksa tam XMPP adresini yazıp **Kişilere ekle**’ye veya doğrudan **Sohbet aç**’a bas. Mesajını **Gönder** veya Enter ile yolla.
 
 ## Kişiler
@@ -148,8 +148,9 @@ Sunucun mesajın kopyasını arşivinde tutmayı sürdürebilir. Gönderilmiş f
 | **jabber.de** (önerilen) | Turna’nın içinden | [jabber.de](https://www.jabber.de/datenschutz/) |
 | **uuxo.net** | Turna’nın içinden | [uuxo.net](https://uuxo.net/datenschutz) |
 | **movim.eu** | Kendi sitesinden, Turna sayfayı açar | [join.movim.eu](https://join.movim.eu/account/register) |
+| **TurnaChat** (`151.145.60.84`) | Turna’nın içinden, yalnız davetle | Turna’nın kendi sunucusu |
 
-Üçü de ücretsizdir ve Turna’dan bağımsız işletilir. Farklı sunuculardaki hesaplar birbiriyle yazışabilir. Parolanı unutursan Turna geri getiremez, bu yüzden bir yere kaydet.
+Hepsi ücretsizdir. İlk üçü Turna’dan bağımsız işletilir. TurnaChat’te hesap açarken sana verilen tek kullanımlık davet bağlantısını **Davet** alanına yapıştır. TurnaChat adresleri şimdilik `ad@151.145.60.84` biçimindedir. Farklı sunuculardaki hesaplar birbiriyle yazışabilir. Parolanı unutursan Turna geri getiremez, bu yüzden bir yere kaydet.
 
 ## Arka planda
 

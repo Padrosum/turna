@@ -114,12 +114,20 @@ component FileRow inherits Rectangle {
  }
  tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
+/// Turna'nın kendi sunucusu. Hesap yalnız davetle açılır. Alan adı alınınca `host` değişir.
+export global Ours {
+ out property <string> name:"TurnaChat";
+ out property <string> host:"151.145.60.84";
+}
 /// Hesap açılabilen sunucular, önerilen başta.
-component Servers inherits HorizontalLayout {
+component Servers inherits VerticalLayout {
  in-out property <string> value;
  spacing:6px;
- for name in ["jabber.de","uuxo.net","movim.eu"]: Action {
-  horizontal-stretch:1; subtle:root.value!=name; label:name; clicked=>{root.value=name;}
+ for row in [[{host:"jabber.de",name:"jabber.de"},{host:"uuxo.net",name:"uuxo.net"}],[{host:"movim.eu",name:"movim.eu"},{host:Ours.host,name:Ours.name}]]: HorizontalLayout {
+  spacing:6px;
+  for server in row: Action {
+   horizontal-stretch:1; preferred-width:100px; subtle:root.value!=server.host; label:server.name; clicked=>{root.value=server.host;}
+  }
  }
 }
 component Field inherits Rectangle {
@@ -298,6 +306,9 @@ export component Turna inherits Window {
  /// Yalnız ad yazılınca kullanılan sunucu. movim.eu hesabı yalnız kendi sitesinden açılır.
  in-out property <string> provider:"jabber.de";
  private property <bool> elsewhere:creating && provider=="movim.eu";
+ private property <bool> ours:provider==Ours.host;
+ /// Davet bağlantısı veya yalnız kodu.
+ in-out property <string> invite-code;
  in-out property <string> password;
  in-out property <bool> advanced;
  /// Giriş yerine yeni hesap açılıyor.
@@ -473,20 +484,22 @@ export component Turna inherits Window {
      Rectangle {height:12px;}
      if root.creating: Ink {text:"Sunucu";font-weight:600;}
      if root.creating: Servers {value <=> root.provider;}
-     if root.creating: Hint {text:root.provider=="jabber.de" ? "Önerilen sunucu. Hesabın burada, hemen açılır." : root.elsewhere ? "Hesabını movim.eu'nun sitesinde aç, sonra buradan giriş yap." : "Hesabın burada, hemen açılır.";wrap:word-wrap;}
+     if root.creating: Hint {text:root.provider=="jabber.de" ? "Önerilen sunucu. Hesabın burada, hemen açılır." : root.ours ? "Turna'nın kendi sunucusu. Hesap açmak için davet gerekir." : root.elsewhere ? "Hesabını movim.eu'nun sitesinde aç, sonra buradan giriş yap." : "Hesabın burada, hemen açılır.";wrap:word-wrap;}
+     if root.creating && root.ours: Ink {text:"Davet";font-weight:600;}
+     if root.creating && root.ours: Field {value <=> root.invite-code; hint:"Davet bağlantısını yapıştır"; enter=>{root.submit();}}
      if !root.elsewhere: Ink {text:root.creating ? "Kullanıcı adı" : "Kullanıcı adı veya XMPP adresi";font-weight:600;}
      if !root.elsewhere: Field {value <=> root.user; hint:root.creating ? "ör. deniz" : "ad veya ad@sunucu.org"; enter=>{pass.focus();}}
      if !root.elsewhere: Ink {text:"Parola";font-weight:600;}
      pass:=Field {visible:!root.elsewhere; height:root.elsewhere ? 0px : 48px; value <=> root.password; secret:true; hint:root.creating ? "En az 10 karakter" : "Hesap parolan"; enter=>{root.submit();}}
      if root.creating && !root.elsewhere: Field {value <=> root.password-again; secret:true; hint:"Parola tekrar"; enter=>{root.submit();}}
-     Hint {text:root.creating ? root.provider + ", Turna'dan bağımsız işletilir. Parolanı unutursan Turna geri getiremez." : "Yalnız ad yazarsan seçtiğin sunucu kullanılır:";wrap:word-wrap;}
+     Hint {text:root.creating && root.ours ? "Parolanı unutursan Turna geri getiremez." : root.creating ? root.provider + ", Turna'dan bağımsız işletilir. Parolanı unutursan Turna geri getiremez." : "Yalnız ad yazarsan seçtiğin sunucu kullanılır:";wrap:word-wrap;}
      if !root.creating: Servers {value <=> root.provider;}
      if root.advanced: Field {value <=> root.host; hint:"Sunucu (ör. xmpp.ornek.org:5222)"; enter=>{root.submit();}}
      if root.info!="": Ink {text:root.info;color:Theme.alert;wrap:word-wrap;font-size:14px;}
      Rectangle {height:4px;}
      if root.saved && !root.busy && !root.forgetting: Action {subtle:true;label:"Kayıtlı hesabı unut";clicked=>{root.cancel();}}
      Action {label:root.forgetting ? "Hesap siliniyor…" : root.busy ? "Bağlanıyor…   İptal et" : root.elsewhere ? "movim.eu'yu aç" : root.creating ? "Hesabı aç" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else if root.elsewhere {root.browse("https://join.movim.eu/account/register");root.creating=false;}else{root.submit();}}}
-     if !root.busy && !root.forgetting: Action {subtle:true;label:root.creating ? "Zaten hesabım var" : "Yeni hesap aç";clicked=>{root.creating=!root.creating;root.info="";root.password-again="";root.advanced=false;root.host="";}}
+     if !root.busy && !root.forgetting: Action {subtle:true;label:root.creating ? "Zaten hesabım var" : "Yeni hesap aç";clicked=>{root.creating=!root.creating;root.info="";root.password-again="";root.invite-code="";root.advanced=false;root.host="";}}
      if !root.creating: Action {subtle:true;label:root.advanced ? "Sunucu ayarını gizle" : "Sunucu ayarları";clicked=>{root.advanced=!root.advanced; if !root.advanced {root.host="";}}}
      Action {subtle:true; label:root.release-text; clicked=>{root.upgrade();}}
     }

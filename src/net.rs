@@ -246,7 +246,8 @@ pub struct Start {
     pub patient: bool,
     /// Bu cihazda kayıtlı hesap. Geçmişi bağlantıdan önce gösterilir.
     pub saved: bool,
-    pub create: bool,
+    /// Yeni hesap açılıyor. İçindeki davet kodu boş olabilir.
+    pub create: Option<String>,
     pub vault: Option<(std::path::PathBuf, [u8; 32])>,
 }
 pub fn launch(
@@ -265,9 +266,9 @@ pub fn launch(
             tokio::select! {
                 _ = stop => {},
                 result = async {
-                    if start.create {
+                    if let Some(invite) = &start.create {
                         let connector = Connector { server: start.server.clone(), emit: emit.clone() };
-                        register(&connector, &start.jid, &start.password).await?;
+                        register(&connector, &start.jid, &start.password, invite).await?;
                     }
                     run(start, &mut rx, emit.clone()).await
                 } => {
@@ -298,7 +299,9 @@ impl ServerConnector for Connector {
     ) -> Result<(PendingFeaturesRecv<Self::Stream>, ChannelBinding), Error> {
         self.emit.emit(Update::Link(false));
         let work = async {
-            let dns = if self.server.is_empty() && !cfg!(target_os = "android") {
+            // Adresi IP olan sunucunun SRV kaydı olmaz.
+            let bare = jid.domain().as_str().parse::<std::net::IpAddr>().is_ok();
+            let dns = if self.server.is_empty() && !bare && !cfg!(target_os = "android") {
                 DnsConfig::srv_default_client(jid.domain().as_ref())
             } else {
                 let host = if self.server.is_empty() {
@@ -335,6 +338,7 @@ const CLOSED: &str = "Sunucuya bağlanılamadı. Adını ve bağlantını kontro
 async fn registration(
     connector: &Connector,
     jid: &BareJid,
+    invite: &str,
 ) -> Result<XmppStream<Stream>, &'static str> {
     let timeouts = Timeouts {
         read_timeout: Duration::from_secs(20),
@@ -346,6 +350,14 @@ async fn registration(
         .map_err(|_| CLOSED)?;
     let received: Result<(StreamFeatures, XmppStream<Stream>), _> = stream.recv_features().await;
     let (_, mut stream) = received.map_err(|_| CLOSED)?;
+    if !invite.is_empty() {
+        let preauth = Element::builder("preauth", "urn:xmpp:pars:0")
+            .attr("token".try_into().unwrap(), invite)
+            .build();
+        let answer = exchange(&mut stream, jid, IqRequest::Set(preauth)).await?;
+        answer
+            .map_err(|_| "Davet geçersiz, kullanılmış veya süresi dolmuş. Yeni bir davet iste.")?;
+    }
     let query = Element::bare("query", ns::REGISTER);
     let form = exchange(&mut stream, jid, IqRequest::Get(query)).await?;
     let form = form.ok().flatten();
@@ -418,8 +430,9 @@ async fn register(
     connector: &Connector,
     jid: &BareJid,
     password: &str,
+    invite: &str,
 ) -> Result<(), &'static str> {
-    let mut stream = registration(connector, jid).await?;
+    let mut stream = registration(connector, jid, invite).await?;
     let name = jid.node().map(|n| n.as_str()).unwrap_or_default();
     let field = |tag: &str, text: &str| Element::builder(tag, ns::REGISTER).append(text).build();
     let query = Element::builder("query", ns::REGISTER)
