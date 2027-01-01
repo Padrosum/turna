@@ -121,6 +121,18 @@ Sohbeti aç, sağ üstteki bilgi düğmesine dokun, **Engelle**’yi seç ve ona
 
 Sohbeti aç, sağ üstteki bilgi düğmesine dokun ve **Sohbeti başa sabitle**’yi aç. Sabitlediğin sohbetler listenin başında, iğne simgesiyle durur. Sabitleme yalnız o cihazda geçerlidir.
 
+## Açık gruplar
+
+**Gruplar** sekmesine bir konu yaz ve **Ara**’ya bas. Turna, kendi sunucundaki ve diğer sunuculardaki herkese açık grupları listeler. Birine dokununca açıklamasını görür, **Gruba katıl** ile girersin.
+
+- Aradığın sözcük, sunucun üzerinden [search.jabber.network](https://search.jabber.network) dizinine gider. Bu dizin Turna’ya ait değildir ve oraya kayıtlı olmayan grupları göstermez.
+- Açık grupta yazdıkların şifrelenmez, herkes okuyabilir. Grubun yöneticileri adresini görebilir.
+- Açık gruplarda yalnız adın geçince bildirim gelir. Kendi kurduğun davetli gruplarda her mesajda gelir.
+
+## Sunucunu yönet
+
+Hesabın sunucunun yöneticisiyse **Ayarlar**’da **Sunucuyu yönet** düğmesi çıkar. Oradan davet bağlantısı oluşturur, üyeleri ve kimin çevrimiçi olduğunu görür, parola sıfırlar veya hesap silersin. Normal üyeler bu bölümü görmez, isteklerini sunucu da reddeder. Prosody ile denendi; üyelerin tam listesi için sunucuya [küçük bir eklenti](server/mod_turna_users.lua) gerekir, yoksa yalnız çevrimiçi olanlar görünür.
+
 ## Uçtan uca şifreleme
 
 Turna, Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu (XEP-0384, `eu.siacs.conversations.axolotl`) konuşur.
