@@ -11,7 +11,7 @@
   <a href="https://github.com/Padrosum/turna/releases/latest">Sürüm notları</a>
 </p>
 
-Turna, mevcut XMPP (Jabber) hesabınla bire bir ve gruplarda yazışabileceğin bir sohbet uygulaması. Sunucunu sen seçersin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
+Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
 
 <p align="center">
   <img src="docs/chat.png" width="49%" alt="Aydınlık temada solda sohbet listesi, sağda Ada ile şifreli sohbet">
@@ -28,6 +28,7 @@ Turna, mevcut XMPP (Jabber) hesabınla bire bir ve gruplarda yazışabileceğin 
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
 - **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
 - **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
+- **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
 - **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
@@ -36,7 +37,7 @@ Turna, mevcut XMPP (Jabber) hesabınla bire bir ve gruplarda yazışabileceğin 
 ## İlk mesajını gönder
 
 1. **Turna’yı kur.** Linux x86_64 arşivini boş bir klasöre çıkar. O klasörde terminal açıp `./install.sh` çalıştır ve uygulama menüsünden **Turna**’yı aç. Android 8 ve üzeri ARM64 telefonlarda APK’yı indirip aç ve kurulumu onayla.
-2. **Hesabınla giriş yap.** XMPP adresini (`ad@ornek.org`) ve parolanı gir. Hesabın yoksa önce bir XMPP sağlayıcısından hesap edinmen gerekir.
+2. **Giriş yap veya hesap aç.** Hesabın yoksa **Yeni hesap aç**’a dokun, sunucunu seç, bir ad ve parola belirle. Hesabın varsa adresini (`ad@ornek.org`) ve parolanı gir. Hesabın jabber.de, uuxo.net veya movim.eu’daysa sunucuyu seçip yalnız adını yazman yeterli.
 3. **Bir kişi seç.** Listede yoksa adres alanına tam XMPP adresini yazıp **Sohbet aç**’a bas. Mesajını **Gönder** veya Enter ile yolla.
 
 ## Gruplar
@@ -67,6 +68,25 @@ Linux’ta ve Android’de aynı hesapla giriş yapman yeterli, ayrıca bir ayar
 - Katıldığın veya ayrıldığın grup diğer cihazda da açılır veya kapanır.
 
 Bunun için sunucunun mesaj kopyalarını (XEP-0280), mesaj arşivini (XEP-0313) ve kişisel kayıtları (XEP-0163) desteklemesi gerekir. Yaygın sunucuların çoğunda bunlar vardır. Taslaklar cihazda kalır.
+
+## Mesaj silme
+
+Mesaja dokununca altında seçenekler çıkar. Açık fotoğrafta **Sil…** düğmesini kullan.
+
+- **Herkesten sil** yalnız kendi mesajlarında vardır. Karşı tarafa ve diğer cihazlarına silme isteği (XEP-0424) gider, mesajın yerinde “Bu mesaj silindi” yazar. İsteği desteklemeyen uygulamalarda mesaj görünmeyi sürdürür. Karşı taraf mesajı silinmeden önce okumuş olabilir.
+- **Benden sil** mesajı yalnız bu cihazdan kaldırır, yeniden açılışta da geri gelmez.
+
+Sunucun mesajın kopyasını arşivinde tutmayı sürdürebilir. Gönderilmiş fotoğrafın dosyası da sunucunun saklama süresi dolana kadar kalır.
+
+## Hesap açabileceğin sunucular
+
+| Sunucu | Hesap açma | Gizlilik ve koşullar |
+| --- | --- | --- |
+| **jabber.de** (önerilen) | Turna’nın içinden | [jabber.de](https://www.jabber.de/datenschutz/) |
+| **uuxo.net** | Turna’nın içinden | [uuxo.net](https://uuxo.net/datenschutz) |
+| **movim.eu** | Kendi sitesinden, Turna sayfayı açar | [join.movim.eu](https://join.movim.eu/account/register) |
+
+Üçü de ücretsizdir ve Turna’dan bağımsız işletilir. Farklı sunuculardaki hesaplar birbiriyle yazışabilir. Parolanı unutursan Turna geri getiremez, bu yüzden bir yere kaydet.
 
 ## Arka planda
 

@@ -3,7 +3,7 @@ use crate::{
     photo::{self, Pixels},
     shared,
 };
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::{
@@ -39,14 +39,16 @@ use tokio_xmpp::{
         pubsub::{self as feed, ItemId, NodeName, pubsub},
         roster::Roster,
         rsm::SetQuery,
-        stanza_error::ErrorType,
+        stanza_error::{DefinedCondition, ErrorType, StanzaError},
         stanza_id::StanzaId,
+        stream_features::StreamFeatures,
     },
-    xmlstream::{PendingFeaturesRecv, Timeouts},
+    xmlstream::{PendingFeaturesRecv, Timeouts, XmppStream, XmppStreamElement},
 };
 
 const OWNER: &str = "http://jabber.org/protocol/muc#owner";
 const ADMIN: &str = "http://jabber.org/protocol/muc#admin";
+const RETRACT: &str = "urn:xmpp:message-retract:1";
 const DEVICES: &str = "eu.siacs.conversations.axolotl.devicelist";
 const BUNDLES: &str = "eu.siacs.conversations.axolotl.bundles:";
 /// OMEMO bilmeyen istemcilerin gösterdiği metin.
@@ -73,6 +75,8 @@ pub enum Cmd {
     Read(String),
     /// Sohbetin daha eski mesajlarını getir.
     Older(String),
+    /// Mesajı sil: sohbet, sıra numarası, herkesten mi.
+    Erase(String, i32, bool),
     /// Yeni grup: adı, davetliler ve şifreleme.
     Create(String, Vec<BareJid>, bool),
     /// Kişinin şifreleme desteğini sor.
@@ -93,6 +97,10 @@ pub struct Print {
     pub trusted: bool,
 }
 pub struct Line {
+    /// Silme isteğinde mesajı gösteren sıra numarası.
+    pub uid: i32,
+    /// Göndereni tarafından silindi.
+    pub gone: bool,
     pub chat: String,
     pub sender: String,
     pub text: String,
@@ -129,6 +137,8 @@ pub enum Update {
     Secure(String, bool),
     /// Sohbet, bu cihazın parmak izi ve sohbetteki cihazlar.
     Keys(String, String, Vec<Print>),
+    /// Mesaj silindi. `true` ise yerinde bir not kalır.
+    Erased(String, i32, bool),
     /// Gönderilemeyen metin taslağa geri döner.
     Unsent(String, String),
     /// Hata olmayan kısa bilgi.
@@ -154,11 +164,13 @@ pub fn address(s: &str) -> Option<BareJid> {
         .filter(|j| j.node().is_some())
 }
 /// `patient`, kayıtlı hesapla arka planda açılırken ağ gelene kadar bekler.
+#[allow(clippy::too_many_arguments)]
 pub fn launch(
     jid: BareJid,
     password: String,
     server: String,
     patient: bool,
+    create: bool,
     vault: Option<(std::path::PathBuf, [u8; 32])>,
     mut rx: mpsc::Receiver<Cmd>,
     tx: std::sync::mpsc::Sender<Update>,
@@ -173,7 +185,13 @@ pub fn launch(
         rt.block_on(async {
             tokio::select! {
                 _ = stop => {},
-                result = run(jid, password, server, patient, vault, &mut rx, emit.clone()) => {
+                result = async {
+                    if create {
+                        let connector = Connector { server: server.clone(), emit: emit.clone() };
+                        register(&connector, &jid, &password).await?;
+                    }
+                    run(jid, password, server, patient, vault, &mut rx, emit.clone()).await
+                } => {
                     if let Err(e) = result {
                         emit.emit(Update::Closed(e.into()));
                         shared::closed();
@@ -229,6 +247,115 @@ impl ServerConnector for Connector {
         timeout(Duration::from_secs(20), work)
             .await
             .map_err(|_| Error::from(std::io::Error::from(std::io::ErrorKind::TimedOut)))?
+    }
+}
+
+type Stream = <Connector as ServerConnector>::Stream;
+const CLOSED: &str = "Sunucuya bağlanılamadı. Adını ve bağlantını kontrol et.";
+/// Kayıt formunu ister (XEP-0077). Turna yalnız ad ve parola isteyen sunucularda hesap açar.
+async fn registration(
+    connector: &Connector,
+    jid: &BareJid,
+) -> Result<XmppStream<Stream>, &'static str> {
+    let timeouts = Timeouts {
+        read_timeout: Duration::from_secs(20),
+        response_timeout: Duration::from_secs(10),
+    };
+    let (stream, _) = connector
+        .connect(&jid.clone().into(), ns::JABBER_CLIENT, timeouts)
+        .await
+        .map_err(|_| CLOSED)?;
+    let received: Result<(StreamFeatures, XmppStream<Stream>), _> = stream.recv_features().await;
+    let (_, mut stream) = received.map_err(|_| CLOSED)?;
+    let query = Element::bare("query", ns::REGISTER);
+    let form = exchange(&mut stream, jid, IqRequest::Get(query)).await?;
+    let form = form.ok().flatten();
+    // Bazı sunucular aynı alanları ayrıca veri formuyla verir.
+    let mut fields = vec![];
+    for child in form.iter().flat_map(Element::children) {
+        match child.name() {
+            "instructions" => {}
+            "x" => fields.extend(
+                child
+                    .children()
+                    .filter(|c| c.name() == "field")
+                    .filter(|c| !matches!(c.attr("type"), Some("hidden" | "fixed")))
+                    .filter_map(|c| c.attr("var")),
+            ),
+            name => fields.push(name),
+        }
+    }
+    let known = ["username", "password"];
+    if !known.iter().all(|k| fields.contains(k)) || !fields.iter().all(|f| known.contains(f)) {
+        return Err("Bu sunucu uygulamadan hesap açtırmıyor. Hesabını sunucunun sitesinden aç.");
+    }
+    Ok(stream)
+}
+async fn exchange(
+    stream: &mut XmppStream<Stream>,
+    jid: &BareJid,
+    request: IqRequest,
+) -> Result<Result<Option<Element>, StanzaError>, &'static str> {
+    let (to, id) = (jid.domain().as_str().parse::<Jid>().ok(), random());
+    let iq = match request {
+        IqRequest::Get(payload) => Iq::Get {
+            from: None,
+            to,
+            id: id.clone(),
+            payload,
+        },
+        IqRequest::Set(payload) => Iq::Set {
+            from: None,
+            to,
+            id: id.clone(),
+            payload,
+        },
+    };
+    let iq = XmppStreamElement::Stanza(iq.into());
+    stream.send(&iq).await.map_err(|_| CLOSED)?;
+    let answer = async {
+        while let Some(Ok(element)) = stream.next().await {
+            let Ok(element) = element.into_read_error() else {
+                continue;
+            };
+            match element {
+                XmppStreamElement::Stanza(Stanza::Iq(Iq::Result {
+                    id: found, payload, ..
+                })) if found == id => return Ok(Ok(payload)),
+                XmppStreamElement::Stanza(Stanza::Iq(Iq::Error {
+                    id: found, error, ..
+                })) if found == id => return Ok(Err(error)),
+                _ => {}
+            }
+        }
+        Err(CLOSED)
+    };
+    timeout(Duration::from_secs(20), answer)
+        .await
+        .map_err(|_| CLOSED)?
+}
+/// Sunucuda yeni hesap açar.
+async fn register(
+    connector: &Connector,
+    jid: &BareJid,
+    password: &str,
+) -> Result<(), &'static str> {
+    let mut stream = registration(connector, jid).await?;
+    let name = jid.node().map(|n| n.as_str()).unwrap_or_default();
+    let field = |tag: &str, text: &str| Element::builder(tag, ns::REGISTER).append(text).build();
+    let query = Element::builder("query", ns::REGISTER)
+        .append(field("username", name))
+        .append(field("password", password))
+        .build();
+    match exchange(&mut stream, jid, IqRequest::Set(query)).await? {
+        Ok(_) => Ok(()),
+        Err(e) => Err(match e.defined_condition {
+            DefinedCondition::Conflict => "Bu kullanıcı adı alınmış. Başka bir ad dene.",
+            _ if e.type_ == ErrorType::Wait => {
+                "Sunucu şu an yeni hesap açmıyor. Bir süre sonra tekrar dene."
+            }
+            _ => "Sunucu hesabı açmadı. Başka bir ad veya daha güçlü bir parola dene.",
+        }),
     }
 }
 
@@ -328,14 +455,45 @@ struct Room {
 }
 /// Aynı mesaj canlı, diğer cihazdan ve arşivden gelebilir. Bir kez gösterilir.
 struct Seen {
+    uid: i32,
+    gone: bool,
+    own: bool,
+    sender: String,
+    who: Option<String>,
+    /// Mesajın kendi kimliği ve saklanan şifreli metninin anahtarı.
+    stanza: String,
+    secret: String,
     archive: String,
     id: String,
     text: String,
     at: i64,
     old: bool,
 }
+/// Göndereninin sildiği mesaj.
+struct Gone {
+    own: bool,
+    sender: String,
+    who: Option<String>,
+    /// Grupta arşiv kimliği, birebirde mesaj kimliği.
+    id: String,
+    group: bool,
+}
+impl Gone {
+    /// Silme isteği yalnız mesajı yazandan geliyorsa geçerlidir.
+    fn hits(&self, own: bool, sender: &str, who: &Option<String>, id: &str) -> bool {
+        let author = match (&self.who, who) {
+            (Some(a), Some(b)) => a == b && (self.group || self.sender == sender),
+            _ => self.sender == sender,
+        };
+        !id.is_empty() && self.id == id && self.own == own && author
+    }
+}
 struct Arrival {
     chat: String,
+    /// Gönderenin bilinen gerçek adresi.
+    who: Option<String>,
+    /// Şifreli metnin kasadaki anahtarı.
+    secret: String,
     sender: String,
     text: String,
     own: bool,
@@ -391,6 +549,10 @@ struct Session {
     pages: Vec<(String, Ask, Option<Element>)>,
     /// İlk geçmiş alındı. Oturum kuran iletiler sonrakilerden önce çözülmeli.
     ready: bool,
+    /// Son verilen mesaj sıra numarası.
+    uid: i32,
+    /// Hedefi henüz gelmemiş silme istekleri.
+    gone: HashMap<String, Vec<Gone>>,
     /// Anahtarları ekranda açık olan sohbet.
     panel: String,
     /// Cihaz listemizi bu kadar kez düzelttik.
@@ -461,6 +623,8 @@ async fn run(
         passed: HashSet::new(),
         pages: vec![],
         ready: false,
+        uid: 0,
+        gone: HashMap::new(),
         panel: String::new(),
         listed: 0,
     };
@@ -779,6 +943,7 @@ impl Session {
                         .await;
                 }
             }
+            Cmd::Erase(chat, uid, everyone) => self.erase(chat, uid, everyone).await,
             Cmd::Invite(room, who) => self.invite(&room, &who).await,
             Cmd::Read(chat) => {
                 self.late.remove(&chat);
@@ -1057,9 +1222,13 @@ impl Session {
         let id = random();
         msg.id = Some(Id(id.clone()));
         let secure = devices.is_some();
+        let mut secret = String::new();
         if let (Some(devices), Some(vault)) = (devices, &mut self.vault) {
             match vault.encrypt(Some(&out.text), &devices) {
-                Ok((sealed, count)) if group || count > 0 => seal(&mut msg, sealed),
+                Ok((sealed, count)) if group || count > 0 => {
+                    secret = omemo::message_id(&sealed);
+                    seal(&mut msg, sealed);
+                }
                 result => {
                     if let Err(e) = result {
                         eprintln!("Turna: mesaj şifrelenemedi: {e}");
@@ -1086,6 +1255,8 @@ impl Session {
         if !group {
             self.deliver(Arrival {
                 chat: to.to_string(),
+                who: Some(self.me.to_string()),
+                secret,
                 sender: String::new(),
                 text: out.text,
                 own: true,
@@ -1805,9 +1976,120 @@ impl Session {
         }
     }
     /// Mesajı bir kez gösterir, okunma durumunu ve bildirimini belirler.
+    async fn erase(&mut self, chat: String, uid: i32, everyone: bool) {
+        let Some(to) = address(&chat) else { return };
+        let group = self.rooms.contains_key(&to);
+        let seen = self.seen.entry(chat.clone()).or_default();
+        let Some(at) = seen.iter().position(|s| s.uid == uid) else {
+            self.emit.failed("Bu mesaj artık silinemiyor.");
+            return;
+        };
+        let target = &mut seen[at];
+        if !everyone {
+            let token = format!("{chat}/{}", target.id);
+            let secret = std::mem::take(&mut target.secret);
+            let saved = self.vault.as_mut().map(|v| {
+                v.forget(&secret)?;
+                v.hide(token)
+            });
+            if !matches!(saved, Some(Ok(()))) {
+                self.emit
+                    .failed("Silme kaydedilemedi. Mesaj yeniden açılışta geri gelebilir.");
+            }
+            self.emit.emit(Update::Erased(chat, uid, false));
+            return;
+        }
+        let id = if group {
+            target.archive.clone()
+        } else {
+            target.stanza.clone()
+        };
+        if !target.own || target.gone || id.is_empty() {
+            self.emit
+                .failed("Bu mesaj herkesten silinemiyor. Yalnız kendinden silebilirsin.");
+            return;
+        }
+        let gone = Gone {
+            own: true,
+            sender: target.sender.clone(),
+            who: target.who.clone(),
+            id: id.clone(),
+            group,
+        };
+        let mut msg = if group {
+            Message::groupchat(Some(to.into()))
+        } else {
+            Message::chat(Some(to.into()))
+        };
+        msg.id = Some(Id(random()));
+        msg.bodies.insert(
+            Lang::default(),
+            "Bir mesaj silindi, ama uygulaman silmeyi desteklemiyor.".into(),
+        );
+        let element = |name: &str, ns: &str, key: &str, value: &str| {
+            Element::builder(name, ns)
+                .attr(key.try_into().unwrap(), value)
+                .build()
+        };
+        msg.payloads.push(element("retract", RETRACT, "id", &id));
+        msg.payloads
+            .push(element("fallback", "urn:xmpp:fallback:0", "for", RETRACT));
+        msg.payloads.push(Element::bare("store", HINTS));
+        let sent = self.send(msg).await;
+        self.retracted(chat, gone);
+        self.emit.emit(Update::Notice(
+            if sent {
+                "Silme isteği gönderildi. Desteklemeyen uygulamalarda mesaj görünmeyi sürdürür."
+            } else {
+                "Bağlantı zayıf. Silme isteği, bağlantı geri gelince gönderilecek."
+            }
+            .into(),
+        ));
+    }
+    fn retracted(&mut self, chat: String, gone: Gone) {
+        let mut seen = self.seen.get_mut(&chat).into_iter().flatten();
+        let target = seen.find(|s| {
+            let id = if gone.group { &s.archive } else { &s.stanza };
+            gone.hits(s.own, &s.sender, &s.who, id)
+        });
+        let Some(target) = target else {
+            // Arşiv sondan başa gelir, silinen mesaj sonra çıkabilir.
+            self.gone.entry(chat).or_default().push(gone);
+            return;
+        };
+        if std::mem::replace(&mut target.gone, true) {
+            return;
+        }
+        let (uid, secret) = (target.uid, std::mem::take(&mut target.secret));
+        self.wipe_text(&secret);
+        if !gone.own {
+            // Bildirimde silinen metin kalmasın.
+            if let Some(late) = self.late.get_mut(&chat) {
+                late.1 = "Bir mesaj silindi".into();
+            }
+            shared::clear(&chat);
+        }
+        self.emit.emit(Update::Erased(chat, uid, true));
+    }
+    fn wipe_text(&mut self, secret: &str) {
+        if let Some(vault) = &mut self.vault
+            && let Err(e) = vault.forget(secret)
+        {
+            eprintln!("Turna: silinen metin kasadan çıkarılamadı: {e}");
+        }
+    }
     fn deliver(&mut self, a: Arrival) {
         let at = a.at.timestamp_millis();
         let key = format!("{}{}/{}", if a.own { "+" } else { "" }, a.sender, a.id);
+        let group = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
+        let token = format!("{}/{key}", a.chat);
+        let hidden = self.vault.as_ref().is_some_and(|v| v.hides(&token));
+        let target = if group { &a.archive } else { &a.id };
+        let gone = self.gone.get(&a.chat).into_iter().flatten();
+        let gone = (a.secure && a.text.is_empty())
+            || gone
+                .clone()
+                .any(|g| g.hits(a.own, &a.sender, &a.who, target));
         let seen = self.seen.entry(a.chat.clone()).or_default();
         let twin = seen.iter_mut().find(|s| {
             let both = !s.archive.is_empty() && !a.archive.is_empty();
@@ -1823,10 +2105,25 @@ impl Session {
                 if twin.archive.is_empty() {
                     twin.archive = a.archive.clone();
                 }
+                if twin.who.is_none() {
+                    twin.who = a.who.clone();
+                }
                 twin.at
             }
             None => {
+                self.uid += 1;
                 seen.push_back(Seen {
+                    uid: self.uid,
+                    gone,
+                    own: a.own,
+                    sender: a.sender.clone(),
+                    who: a.who.clone(),
+                    stanza: a.id.clone(),
+                    secret: if gone {
+                        String::new()
+                    } else {
+                        a.secret.clone()
+                    },
                     archive: a.archive.clone(),
                     id: key,
                     text: a.text.clone(),
@@ -1839,6 +2136,9 @@ impl Session {
                 at
             }
         };
+        if !known && gone {
+            self.wipe_text(&a.secret);
+        }
         let mark = self.marks.get(&a.chat);
         let read = !a.archive.is_empty() && mark == Some(&a.archive);
         if !a.archive.is_empty() {
@@ -1849,9 +2149,9 @@ impl Session {
                 *newest = (at, a.archive.clone());
             }
         }
-        if !known {
+        if !known && !hidden {
             let link = photo::link(&a.text).unwrap_or_default();
-            if a.fresh && !a.own && !read {
+            if a.fresh && !a.own && !read && !gone {
                 let text = if link.is_empty() {
                     &a.text
                 } else {
@@ -1878,12 +2178,14 @@ impl Session {
                 }
             }
             self.emit.emit(Update::Line(Line {
+                uid: self.uid,
+                gone,
                 chat: a.chat.clone(),
                 sender: a.sender,
-                text: a.text,
-                link,
+                text: if gone { String::new() } else { a.text },
+                link: if gone { String::new() } else { link },
                 own: a.own,
-                unread: !a.own && (a.fresh || mark.is_some()),
+                unread: !a.own && !gone && (a.fresh || mark.is_some()),
                 secure: a.secure,
                 at,
                 time: clock(a.at),
@@ -2274,6 +2576,17 @@ impl Session {
         } else if let Some(nick) = nick.filter(|_| self.rooms.contains_key(&bare)) {
             sender = format!("{nick} · yalnızca sana");
         }
+        let retract = msg.payloads.iter().find(|p| p.is("retract", RETRACT));
+        if let Some(target) = retract.and_then(|p| p.attr("id")) {
+            let gone = Gone {
+                own,
+                sender,
+                who: real,
+                id: target.into(),
+                group,
+            };
+            return self.retracted(id, gone);
+        }
         let text = match body {
             Some(text) => text.clone(),
             None if sealed.is_some() => String::new(),
@@ -2302,6 +2615,8 @@ impl Session {
         let at = at.unwrap_or_else(chrono::Local::now);
         let arrival = Arrival {
             chat: id,
+            who: real.clone(),
+            secret: sealed.as_ref().map(omemo::message_id).unwrap_or_default(),
             sender,
             text,
             own,
@@ -2408,6 +2723,7 @@ fn features() -> DiscoInfoResult {
             notify(ns::MDS),
             notify(ns::BOOKMARKS2),
             notify(DEVICES),
+            RETRACT.into(),
         ]
         .into(),
         extensions: vec![],

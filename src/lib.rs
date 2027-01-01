@@ -71,7 +71,9 @@ impl Chat {
                 } else {
                     format!("{}: ", m.sender)
                 };
-                let text = if m.link.is_empty() {
+                let text = if m.gone {
+                    "Mesaj silindi"
+                } else if m.link.is_empty() {
                     m.text.lines().next().unwrap_or_default()
                 } else {
                     "Fotoğraf"
@@ -101,6 +103,28 @@ impl Chat {
                 .unwrap_or_default(),
             group: self.group,
         }
+    }
+}
+/// Yalnız ad yazılınca giriş ekranında seçili sunucu kullanılır.
+fn account(text: &str, home: &str) -> Option<tokio_xmpp::jid::BareJid> {
+    let text = text.trim();
+    if text.contains('@') {
+        address(text)
+    } else {
+        address(&format!("{text}@{home}"))
+    }
+}
+/// Önerilen sunucuların hepsinde geçerli bir ad ve makul bir parola.
+fn check_new(name: &str, password: &str, again: &str) -> Result<(), &'static str> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c);
+    if !(2..=32).contains(&name.len()) || !name.chars().all(plain) {
+        Err("Ad 2-32 karakter olmalı. Küçük harf, rakam, nokta, tire ve alt çizgi kullan.")
+    } else if password.chars().count() < 10 {
+        Err("Parola en az 10 karakter olmalı.")
+    } else if password != again {
+        Err("Parolalar aynı değil.")
+    } else {
+        Ok(())
     }
 }
 /// Görünüm ayarları. Gizli bilgi taşımaz.
@@ -181,6 +205,7 @@ impl State {
         &mut self,
         login: &session::Login,
         patient: bool,
+        create: bool,
         dir: Option<std::path::PathBuf>,
     ) -> bool {
         let Some(jid) = address(&login.user) else {
@@ -208,6 +233,7 @@ impl State {
             login.password.clone(),
             login.server.clone(),
             patient,
+            create,
             dir.zip(login.secret()),
             rx,
             tx,
@@ -244,7 +270,13 @@ impl State {
     fn entry(&self, m: &Line, secure: bool) -> Entry {
         let shot = self.photos.iter().find(|(url, _)| *url == m.link);
         Entry {
-            body: m.text.as_str().into(),
+            uid: m.uid,
+            gone: m.gone,
+            body: if m.gone {
+                "Bu mesaj silindi".into()
+            } else {
+                m.text.as_str().into()
+            },
             emoji: only_emoji(&m.text),
             own: m.own,
             time: if secure && !m.secure {
@@ -474,6 +506,8 @@ impl State {
                 c.group = true;
                 c.joined = false;
                 self.line(Line {
+                    uid: -1,
+                    gone: false,
                     chat: id,
                     sender: String::new(),
                     text: format!("{by} seni bu gruba davet etti."),
@@ -498,6 +532,22 @@ impl State {
                     w.set_own_print(omemo::pretty(&mine).into());
                     w.set_keys(model(prints.into_iter().map(key).collect()));
                 }
+            }
+            Update::Erased(id, uid, note) => {
+                let c = self.chat(&id);
+                let Some(at) = c.lines.iter().position(|l| l.uid == uid) else {
+                    return;
+                };
+                let line = &mut c.lines[at];
+                let link = std::mem::take(&mut line.link);
+                line.text.clear();
+                line.gone = true;
+                line.unread = false;
+                if !note {
+                    c.lines.remove(at);
+                }
+                self.photos
+                    .retain(|(url, _)| link.is_empty() || *url != link);
             }
             Update::Unsent(id, text) => {
                 if w.get_active() == id.as_str() && w.get_draft().is_empty() {
@@ -575,7 +625,7 @@ fn resume(context: &system::Context) -> bool {
         login.key.clear();
     }
     let mut state = State::default();
-    let started = state.connect(&login, true, session::dir(context));
+    let started = state.connect(&login, true, false, session::dir(context));
     if started {
         parked.state = Some(state);
     }
@@ -599,8 +649,9 @@ pub fn run(platform: update::Platform) {
         }
     }
     let w = Turna::new().unwrap();
-    #[cfg(target_os = "linux")]
     color_emoji();
+    #[cfg(target_os = "linux")]
+    w.global::<Theme>().set_emoji("Noto Color Emoji".into());
     #[cfg(target_os = "android")]
     let mut state = {
         let mut parked = PARKED.lock().unwrap();
@@ -664,14 +715,24 @@ pub fn run(platform: update::Platform) {
             return;
         }
         s.interacted = true;
-        let Some(jid) = address(&w.get_user()) else {
-            w.set_info("XMPP adresini ad@sunucu.org biçiminde yaz.".into());
+        let Some(jid) = account(&w.get_user(), &w.get_provider()) else {
+            w.set_info("Kullanıcı adını veya ad@sunucu.org biçiminde adresini yaz.".into());
             return;
         };
         if w.get_password().is_empty() {
             w.set_info("Parolanı gir.".into());
             return;
         }
+        let create = w.get_creating() && !s.restoring;
+        if create {
+            let name = jid.node().map(|n| n.as_str()).unwrap_or_default();
+            let again = w.get_password_again();
+            if let Err(e) = check_new(name, &w.get_password(), &again) {
+                w.set_info(e.into());
+                return;
+            }
+        }
+        w.set_password_again("".into());
         let mut login = session::Login {
             user: jid.to_string(),
             server: w.get_host().trim().into(),
@@ -687,9 +748,21 @@ pub fn run(platform: update::Platform) {
         w.set_busy(true);
         w.set_info("".into());
         w.set_password("".into());
-        s.connect(&login, false, session::dir(&context));
+        s.connect(&login, false, create, session::dir(&context));
         if !std::mem::take(&mut s.restoring) || fresh {
             s.pending = Some(login);
+        }
+    });
+    let ui = callback();
+    let context = platform.clone();
+    w.on_browse(move |url| {
+        #[cfg(target_os = "android")]
+        let opened = installer::open(&context, &url).is_ok();
+        #[cfg(not(target_os = "android"))]
+        let opened = system::browse(&context, &url);
+        if !opened {
+            ui().0
+                .set_info(format!("Tarayıcı açılamadı. Adres: {url}").into());
         }
     });
     let ui = callback();
@@ -830,6 +903,16 @@ pub fn run(platform: update::Platform) {
                 w.set_page("".into());
             }
         }
+    });
+    let ui = callback();
+    w.on_erase(move |uid, everyone| {
+        let (w, s) = ui();
+        let s = s.borrow();
+        if everyone && !s.linked {
+            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+            return;
+        }
+        s.send(&w, Cmd::Erase(w.get_active().into(), uid, everyone));
     });
     let ui = callback();
     w.on_set_secure(move |on| {
@@ -1024,14 +1107,29 @@ fn emoji_messages() {
     assert!(!only_emoji("123"));
     assert!(!only_emoji(" "));
 }
-/// DejaVu gibi tek renkli yazı tipleri emojide renkli olanın önüne geçmesin.
-#[cfg(target_os = "linux")]
+/// Emojiler sistemdeki renkli yazı tiplerinden gelsin. Yazı tipinin adı telefona göre
+/// değişir ve Android bayrakları ayrı dosyada tutar, bu yüzden hepsi aranır.
 fn color_emoji() {
     use slint::fontique_012::{fontique::GenericFamily, shared_collection};
     let mut fonts = shared_collection();
-    let emoji = fonts
+    let mut emoji = fonts
         .generic_families(GenericFamily::Emoji)
         .collect::<Vec<_>>();
+    if cfg!(target_os = "android") {
+        let mut names = fonts
+            .family_names()
+            .filter(|n| n.to_lowercase().contains("emoji"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        // Telefonun kendi emojileri varsa önce onlar, bayrak dosyası en sonda.
+        names.sort_by_key(|n| {
+            let n = n.to_lowercase();
+            (n.contains("flags"), n.contains("noto"), n)
+        });
+        emoji = names.iter().filter_map(|n| fonts.family_id(n)).collect();
+        fonts.set_generic_families(GenericFamily::Emoji, emoji.iter().copied());
+    }
+    // Tek renkli yazı tipleri renkli olanın önüne geçmesin, harf ve boşluklar etkilenmesin.
     for kind in [GenericFamily::SystemUi, GenericFamily::SansSerif] {
         let mut families = fonts.generic_families(kind).collect::<Vec<_>>();
         if !families.is_empty() {
@@ -1115,6 +1213,8 @@ fn preview(w: &Turna, s: &mut State) {
     let line = |chat: &str, sender: &str, text: &str, own: bool| {
         clock.set(clock.get() + chrono::TimeDelta::milliseconds(1));
         Update::Line(Line {
+            uid: clock.get().timestamp_subsec_millis() as i32 + 1,
+            gone: text.is_empty(),
             chat: chat.into(),
             sender: sender.into(),
             text: text.into(),
@@ -1195,6 +1295,13 @@ fn preview(w: &Turna, s: &mut State) {
         s.secure.insert(room.into(), true);
         s.refresh(w);
         let theme = w.global::<Theme>();
+        if mode.contains("erase") {
+            let chat = &mut s.chat(ada).lines;
+            let uid = chat[1].uid;
+            chat[0].gone = true;
+            s.refresh(w);
+            w.set_marked(uid);
+        }
         if mode.contains("dark") {
             theme.invoke_apply(2);
         } else {
@@ -1223,6 +1330,7 @@ fn preview(w: &Turna, s: &mut State) {
                 .into(),
         ));
     }
+    w.set_creating(mode.contains("create"));
     w.show().unwrap();
     if mode.contains("mobile") {
         w.window().set_size(slint::LogicalSize::new(380., 740.));

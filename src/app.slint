@@ -1,6 +1,8 @@
 import { ScrollView, Palette } from "std-widgets.slint";
 /// Renkler ve yazı boyutu. Bütün bileşenler buradan okur.
 export global Theme {
+ /// Masaüstünde ❤ gibi işaretleri tek renkli yazı tipinden önce yakalar. Android'de boş kalır.
+ in property <string> emoji;
  /// 0 sistem, 1 aydınlık, 2 karanlık.
  in-out property <int> mode;
  in-out property <int> accent;
@@ -40,7 +42,7 @@ export struct Guest { id:string, title:string, chosen:bool }
 /// Durum: 0 engelli, 1 güvenilir, 2 doğrulanmış, 3 onay bekliyor.
 export struct Key { who:string, text:string, id:string, state:int }
 export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool }
-export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool }
+export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool }
 export struct Spliced { text:string, at:int }
 struct Shelf { name:string, icon:string, items:[string] }
 component Ink inherits Text { color:Theme.ink; font-size:15px * Theme.scale; vertical-alignment:center; overflow:elide; }
@@ -58,6 +60,14 @@ component Action inherits Rectangle {
  caption:=Ink { visible:root.icon.width==0; width:100%; text:root.label; horizontal-alignment:center; color:root.subtle ? Theme.ink : Theme.on; font-weight:600; }
  touch:=TouchArea { mouse-cursor:pointer; clicked=>{root.clicked();} }
 }
+/// Hesap açılabilen sunucular, önerilen başta.
+component Servers inherits HorizontalLayout {
+ in-out property <string> value;
+ spacing:6px;
+ for name in ["jabber.de","uuxo.net","movim.eu"]: Action {
+  horizontal-stretch:1; subtle:root.value!=name; label:name; clicked=>{root.value=name;}
+ }
+}
 component Field inherits Rectangle {
  in-out property <string> value <=> edit.text;
  in property <string> hint;
@@ -74,7 +84,7 @@ component Field inherits Rectangle {
  forward-focus:edit;
  min-height:48px; preferred-height:48px; max-height:48px; min-width:40px;
  background:Theme.field; border-width:1px; border-color:edit.has-focus ? Theme.focus : Theme.edge; border-radius:10px;
- if value=="": Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px * Theme.scale; }
+ if value=="" && edit.preedit-text=="": Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px * Theme.scale; }
  edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:Theme.ink; font-size:16px * Theme.scale; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} changed has-focus=>{if self.has-focus {root.focused();}} }
 }
 component Emojis inherits Rectangle {
@@ -96,7 +106,7 @@ component Emojis inherits Rectangle {
    for shelf[i] in root.shelves: Rectangle {
     background:i==root.shelf-index ? Theme.chosen : over.has-hover ? Theme.hover : transparent;
     accessible-role:AccessibleRole.tab;accessible-label:shelf.name;accessible-action-default=>{over.clicked();}
-    Text {text:shelf.icon;color:Theme.ink;font-family:"Noto Color Emoji";font-size:22px;horizontal-alignment:center;vertical-alignment:center;}
+    Text {text:shelf.icon;color:Theme.ink;font-family:Theme.emoji;font-size:22px;horizontal-alignment:center;vertical-alignment:center;}
     over:=TouchArea {mouse-cursor:pointer;clicked=>{root.shelf-index=i;list.content-y=0px;}}
    }
   }
@@ -107,7 +117,7 @@ component Emojis inherits Rectangle {
     x:8px + mod(i,root.columns) * root.cell; y:floor(i / root.columns) * 46px; width:root.cell; height:46px;
     background:tap.pressed ? Theme.press : tap.has-hover ? Theme.hover : transparent; border-radius:10px;
     accessible-role:button;accessible-label:emoji;accessible-action-default=>{tap.clicked();}
-    Text {text:emoji;color:Theme.ink;font-family:"Noto Color Emoji";font-size:27px;horizontal-alignment:center;vertical-alignment:center;width:100%;height:100%;}
+    Text {text:emoji;color:Theme.ink;font-family:Theme.emoji;font-size:27px;horizontal-alignment:center;vertical-alignment:center;width:100%;height:100%;}
     tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.pick(emoji);}}
    }
   }
@@ -191,8 +201,18 @@ export component Turna inherits Window {
  in-out property <string> target;
  in-out property <string> user;
  in-out property <string> host;
+ /// Yalnız ad yazılınca kullanılan sunucu. movim.eu hesabı yalnız kendi sitesinden açılır.
+ in-out property <string> provider:"jabber.de";
+ private property <bool> elsewhere:creating && provider=="movim.eu";
  in-out property <string> password;
  in-out property <bool> advanced;
+ /// Giriş yerine yeni hesap açılıyor.
+ in-out property <bool> creating;
+ in-out property <string> password-again;
+ /// Silme düğmeleri açık olan mesaj.
+ in-out property <int> marked;
+ callback erase(int,bool);
+ callback browse(string);
  /// Her artışta sohbet sonuna inilir.
  in-out property <int> bottom;
  in-out property <bool> older;
@@ -233,6 +253,7 @@ export component Turna inherits Window {
  in-out property <bool> restricted;
  in-out property <bool> viewing;
  private property <image> viewed;
+ private property <int> viewed-id;
  callback join(string);
  callback leave();
  callback invite(string);
@@ -250,6 +271,7 @@ export component Turna inherits Window {
  function back()->bool {
   if viewing {viewing=false;return true;}
   if picking {picking=false;return true;}
+  if marked!=0 {marked=0;return true;}
   if page!="" {page="";return true;}
   if active!="" && !wide {open("");return true;}
   return false;
@@ -257,8 +279,8 @@ export component Turna inherits Window {
  forward-focus:surface;
  // Odaktaki alan kapanınca geri tuşu sahipsiz kalmasın.
  changed page => {if !wide || page!="" {surface.focus();}}
- changed active => {if !wide {surface.focus();}}
- changed online => {surface.focus();}
+ changed active => {marked=0;if !wide {surface.focus();}}
+ changed online => {creating=false;surface.focus();}
  surface:=FocusScope {
   focus-on-click:false;
   capture-key-pressed(event)=>{
@@ -279,18 +301,25 @@ export component Turna inherits Window {
      width:min(358px,parent.width - 40px); x:(parent.width - self.width)/2; y:max(0px,(parent.height - self.height)/2);
      height:self.preferred-height; spacing:10px;
      HorizontalLayout { spacing:10px; Image {source:@image-url("bird.svg"); width:46px; height:42px;} Ink {text:"Turna"; font-size:36px; font-weight:800; horizontal-stretch:1;} }
-     Hint {text:"XMPP hesabınla oturum aç.";font-size:16px;}
+     Hint {text:root.creating ? "Ücretsiz hesap aç." : "Hesabınla oturum aç.";font-size:16px;wrap:word-wrap;}
      Rectangle {height:12px;}
-     Ink {text:"XMPP adresi";font-weight:600;}
-     Field {value <=> root.user; hint:"ad@sunucu.org"; enter=>{pass.focus();}}
-     Ink {text:"Parola";font-weight:600;}
-     pass:=Field {value <=> root.password; secret:true; hint:"Hesap parolan"; enter=>{root.submit();}}
+     if root.creating: Ink {text:"Sunucu";font-weight:600;}
+     if root.creating: Servers {value <=> root.provider;}
+     if root.creating: Hint {text:root.provider=="jabber.de" ? "Önerilen sunucu. Hesabın burada, hemen açılır." : root.elsewhere ? "Hesabını movim.eu'nun sitesinde aç, sonra buradan giriş yap." : "Hesabın burada, hemen açılır.";wrap:word-wrap;}
+     if !root.elsewhere: Ink {text:root.creating ? "Kullanıcı adı" : "Kullanıcı adı veya XMPP adresi";font-weight:600;}
+     if !root.elsewhere: Field {value <=> root.user; hint:root.creating ? "ör. deniz" : "ad veya ad@sunucu.org"; enter=>{pass.focus();}}
+     if !root.elsewhere: Ink {text:"Parola";font-weight:600;}
+     pass:=Field {visible:!root.elsewhere; height:root.elsewhere ? 0px : 48px; value <=> root.password; secret:true; hint:root.creating ? "En az 10 karakter" : "Hesap parolan"; enter=>{root.submit();}}
+     if root.creating && !root.elsewhere: Field {value <=> root.password-again; secret:true; hint:"Parola tekrar"; enter=>{root.submit();}}
+     Hint {text:root.creating ? root.provider + ", Turna'dan bağımsız işletilir. Parolanı unutursan Turna geri getiremez." : "Yalnız ad yazarsan seçtiğin sunucu kullanılır:";wrap:word-wrap;}
+     if !root.creating: Servers {value <=> root.provider;}
      if root.advanced: Field {value <=> root.host; hint:"Sunucu (ör. xmpp.ornek.org:5222)"; enter=>{root.submit();}}
      if root.info!="": Ink {text:root.info;color:Theme.alert;wrap:word-wrap;font-size:14px;}
      Rectangle {height:4px;}
      if root.saved && !root.busy && !root.forgetting: Action {subtle:true;label:"Kayıtlı hesabı unut";clicked=>{root.cancel();}}
-     Action {label:root.forgetting ? "Hesap siliniyor…" : root.busy ? "Bağlanıyor…   İptal et" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else{root.submit();}}}
-     Action {subtle:true;label:root.advanced ? "Sunucu ayarını gizle" : "Sunucu ayarları";clicked=>{root.advanced=!root.advanced; if !root.advanced {root.host="";}}}
+     Action {label:root.forgetting ? "Hesap siliniyor…" : root.busy ? "Bağlanıyor…   İptal et" : root.elsewhere ? "movim.eu'yu aç" : root.creating ? "Hesabı aç" : "Giriş yap"; clicked=>{if root.busy {root.cancel();}else if root.elsewhere {root.browse("https://join.movim.eu/account/register");root.creating=false;}else{root.submit();}}}
+     if !root.busy && !root.forgetting: Action {subtle:true;label:root.creating ? "Zaten hesabım var" : "Yeni hesap aç";clicked=>{root.creating=!root.creating;root.info="";root.password-again="";root.advanced=false;root.host="";}}
+     if !root.creating: Action {subtle:true;label:root.advanced ? "Sunucu ayarını gizle" : "Sunucu ayarları";clicked=>{root.advanced=!root.advanced; if !root.advanced {root.host="";}}}
      Action {subtle:true; label:root.release-text; clicked=>{root.upgrade();}}
     }
    }
@@ -379,21 +408,29 @@ export component Turna inherits Window {
     stack:=VerticalLayout {spacing:8px;alignment:start;
      if root.older && !root.loading: Action {subtle:true;label:"Daha eski mesajlar";clicked=>{root.load-older();}}
      for m in root.lines: Rectangle {
-      height:bubble.height;
+      property <bool> marked:m.uid>0 && root.marked==m.uid;
+      height:bubble.height + (marked ? 50px : 0px);
+      if marked: HorizontalLayout {
+       y:bubble.height + 4px;height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
+       Action {subtle:true;label:"Benden sil";clicked=>{root.marked=0;root.erase(m.uid,false);}}
+       if m.own && !m.gone: Action {subtle:true;label:"Herkesten sil";clicked=>{root.marked=0;root.erase(m.uid,true);}}
+      }
       bubble:=Rectangle {
        property <bool> shot:m.photo.width>0;
        width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : 220px),who.preferred-width + 28px));
-       height:content.preferred-height; x:m.own ? parent.width - self.width : 0px;
+       height:content.preferred-height; y:0px; x:m.own ? parent.width - self.width : 0px;
        border-radius:15px; background:m.own ? Theme.own : Theme.other;
+       accessible-role:list-item;accessible-label:m.body;accessible-action-default=>{root.marked=marked ? 0 : m.uid;}
+       TouchArea {clicked=>{root.marked=marked ? 0 : m.uid;}}
        content:=VerticalLayout { padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:7px;spacing:3px;
         who:=Text {text:m.sender;visible:m.sender!="";height:m.sender=="" ? 0px : self.preferred-height;overflow:elide;font-size:13px;font-weight:700;color:Theme.alert;}
         if shot: Image {
          source:m.photo;image-fit:contain;height:min(self.width * m.photo.height / m.photo.width,380px);
          accessible-role:button;accessible-label:"Fotoğrafı büyüt";accessible-action-default=>{big.clicked();}
-         big:=TouchArea {mouse-cursor:pointer;clicked=>{root.viewed=m.photo;root.viewing=true;}}
+         big:=TouchArea {mouse-cursor:pointer;clicked=>{root.viewed=m.photo;root.viewed-id=m.uid;root.viewing=true;}}
         }
         if m.link!="" && !shot: Action {subtle:!m.own;label:m.status;clicked=>{root.fetch(m.link);}}
-        body:=Text {visible:m.link=="";height:m.link=="" ? self.preferred-height : 0px;text:m.body;wrap:word-wrap;color:m.own ? #ffffff : Theme.text;font-size:(m.emoji ? 36px : 16px) * Theme.scale;font-family:m.emoji ? "Noto Color Emoji" : root.default-font-family;}
+        body:=Text {visible:m.link=="";height:m.link=="" ? self.preferred-height : 0px;text:m.body;wrap:word-wrap;color:m.gone ? (m.own ? Theme.own-time : Theme.hint) : m.own ? #ffffff : Theme.text;font-italic:m.gone;font-size:(m.emoji ? 36px : 16px) * Theme.scale;font-family:m.emoji ? Theme.emoji : "";}
         Text {text:m.time;horizontal-alignment:right;font-size:11px;color:m.own ? Theme.own-time : Theme.hint;}
        }
       }
@@ -489,6 +526,7 @@ export component Turna inherits Window {
   Image {source:root.viewed;image-fit:contain;width:100%;height:100%;}
   TouchArea {clicked=>{root.viewing=false;}}
   Action {x:14px;y:14px;width:self.min-width;height:46px;label:"Kapat";clicked=>{root.viewing=false;}}
+  Action {x:parent.width - self.width - 14px;y:14px;width:self.min-width;height:46px;label:"Sil…";clicked=>{root.viewing=false;root.marked=root.viewed-id;}}
  }
 }
 }

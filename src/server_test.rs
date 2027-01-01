@@ -40,6 +40,7 @@ fn start(
         password.into(),
         server,
         false,
+        false,
         vault,
         rx,
         tx,
@@ -62,6 +63,9 @@ impl User {
                 .unwrap_or_else(|_| panic!("beklenen olay gelmedi: {what}"));
             if let Update::Failed(text) = &event {
                 println!("  ({what}) bilgi: {text}");
+            }
+            if let Update::Closed(text) = &event {
+                println!("  ({what}) kapandı: {text}");
             }
             if let Some(found) = pick(&event) {
                 return found;
@@ -480,6 +484,174 @@ fn devices_stay_in_sync() {
         assert!(!matches!(u, Update::Line(_)), "yinelenen mesaj");
         matches!(u, Update::Older(..)).then_some(())
     });
+}
+impl User {
+    fn uid(&self, text: &str) -> i32 {
+        self.wait(text, |u| match u {
+            Update::Line(l) if l.text == text => Some(l.uid),
+            _ => None,
+        })
+    }
+    fn erased(&self, uid: i32, note: bool) {
+        self.wait("silindi", |u| {
+            matches!(u, Update::Erased(_, i, n) if *i == uid && *n == note).then_some(())
+        })
+    }
+}
+/// Mesaj silme: iki taraf, kendi diğer cihazı, grup, yeniden açılış ve sahte istek.
+#[test]
+fn erases_messages() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let efe = secure("efe", &at("efe"));
+    std::thread::sleep(Duration::from_secs(1));
+    let ada = secure("ada", &at("ada"));
+    let desk = secure("ada", &at("masa"));
+    std::thread::sleep(Duration::from_secs(1));
+    let id = "efe@localhost".to_owned();
+
+    for text in ["pişman", "kalsın", "bende dursun"] {
+        ada.send(Cmd::Text(j("efe"), text.into()));
+    }
+    let regret = ada.uid("pişman");
+    let kept = ada.uid("kalsın");
+    let (theirs, other) = (efe.uid("pişman"), desk.uid("pişman"));
+    let local = efe.uid("bende dursun");
+    ada.send(Cmd::Erase(id.clone(), regret, true));
+    ada.erased(regret, true);
+    efe.erased(theirs, true);
+    desk.erased(other, true);
+
+    // Başkasının mesajı herkesten silinemez, elle yazılmış istek de işe yaramaz.
+    let from = "ada@localhost".to_owned();
+    efe.send(Cmd::Erase(from.clone(), local, true));
+    efe.failed("herkesten silinemiyor");
+    efe.send(Cmd::Erase(from, local, false));
+    efe.erased(local, false);
+
+    // Grupta silme.
+    ada.send(Cmd::Create("Silgi".into(), vec![j("efe")], false));
+    let room = efe.wait("davet", |u| match u {
+        Update::Invited(room, _) => Some(room.clone()),
+        _ => None,
+    });
+    efe.send(Cmd::Join(room.clone()));
+    efe.joined(&room);
+    ada.send(Cmd::Text(address(&room).unwrap(), "grupta pişman".into()));
+    let (mine, theirs) = (ada.uid("grupta pişman"), efe.uid("grupta pişman"));
+    ada.send(Cmd::Erase(room.clone(), mine, true));
+    efe.erased(theirs, true);
+
+    // Yeniden açılışta silinenler geri gelmez.
+    drop((efe, ada));
+    std::thread::sleep(Duration::from_secs(2));
+    let server = || std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    for (name, want) in [("efe", 2), ("ada", 3)] {
+        let user = start(name, "test-only", server(), Some((at(name), [7; 32])));
+        // Arşivde önce mesaj, sonra silme isteği durur. Ekranda kalan sonuca bakılır.
+        let mut lines = HashMap::new();
+        user.wait("geçmiş ve grup", |u| {
+            match u {
+                Update::Line(l) => {
+                    lines.insert(l.uid, (l.chat.clone(), l.text.clone(), l.gone));
+                }
+                Update::Erased(_, uid, true) => lines.get_mut(uid).unwrap().2 = true,
+                _ => {}
+            }
+            let gone = lines.values().filter(|l| l.2).count();
+            (lines.len() == want + 1 && gone == 2).then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let extra = user.events.try_iter();
+        assert_eq!(extra.filter(|u| matches!(u, Update::Line(_))).count(), 0);
+        for (chat, text, gone) in lines.values() {
+            assert!(chat != &room || *gone);
+            assert!(*gone || !text.contains("pişman"), "{text}");
+        }
+        assert!(lines.values().any(|l| l.1 == "kalsın" && !l.2));
+        let stays = lines.values().any(|l| l.1 == "bende dursun");
+        assert_eq!(stays, name == "ada");
+    }
+    assert!(kept > regret);
+}
+#[test]
+fn only_authors_retract() {
+    let gone = |own, sender: &str, who: Option<&str>, group| Gone {
+        own,
+        sender: sender.into(),
+        who: who.map(Into::into),
+        id: "1".into(),
+        group,
+    };
+    let ada = Some("ada@x".to_owned());
+    // Grupta aynı takma adı alan başkası, özel mesajda aynı odadan başkası.
+    assert!(gone(false, "ada", Some("ada@x"), true).hits(false, "ada", &ada, "1"));
+    assert!(gone(false, "yeni ad", Some("ada@x"), true).hits(false, "ada", &ada, "1"));
+    assert!(!gone(false, "ada", Some("kem@x"), true).hits(false, "ada", &ada, "1"));
+    let room = Some("oda@x".to_owned());
+    assert!(
+        !gone(false, "kem · yalnızca sana", Some("oda@x"), false).hits(
+            false,
+            "ada · yalnızca sana",
+            &room,
+            "1"
+        )
+    );
+    assert!(!gone(false, "", Some("ada@x"), false).hits(true, "", &ada, "1"));
+    assert!(!gone(false, "ada", None, true).hits(false, "ada", &None, ""));
+}
+/// Uygulamadan hesap açma (XEP-0077).
+#[test]
+fn creates_account() {
+    let open = |name: &str| {
+        #[allow(deprecated)]
+        let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
+        let (out, rx) = mpsc::channel(8);
+        let (tx, events) = std::sync::mpsc::channel();
+        let (_stop, cancel) = tokio::sync::oneshot::channel();
+        launch(
+            address(&format!("{name}@localhost")).unwrap(),
+            "uzun-bir-parola".into(),
+            std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
+            false,
+            true,
+            None,
+            rx,
+            tx,
+            cancel,
+        );
+        User { out, events, _stop }
+    };
+    let new = open("yeni.kisi");
+    new.online();
+    new.send(Cmd::Text(
+        address("can@localhost").unwrap(),
+        "ilk mesaj".into(),
+    ));
+    new.line("ilk mesaj");
+    open("yeni.kisi").wait("alınmış ad", |u| {
+        matches!(u, Update::Closed(e) if e.contains("alınmış")).then_some(())
+    });
+}
+/// Gerçek sunuculara bağlanır ve yalnız kayıt formunu ister, hesap açmaz.
+#[test]
+#[ignore = "İnternet gerektirir"]
+fn public_servers_offer_accounts() {
+    #[allow(deprecated)]
+    let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
+    let (tx, _events) = std::sync::mpsc::channel();
+    let connector = Connector {
+        server: String::new(),
+        emit: Emitter(tx),
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // movim.eu kaydı kendi sitesine yönlendirir, uygulama da orayı açar.
+    for (server, offers) in [("jabber.de", true), ("uuxo.net", true), ("movim.eu", false)] {
+        let jid = address(&format!("deneme@{server}")).unwrap();
+        let found = rt.block_on(registration(&connector, &jid));
+        assert_eq!(found.is_ok(), offers, "{server}: {:?}", found.err());
+    }
 }
 #[test]
 fn wrong_password_ends() {

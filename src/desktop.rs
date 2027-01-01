@@ -31,6 +31,12 @@ pub fn notify(chat: &str, title: &str, body: &str, _group: bool) {
 pub fn clear(_chat: &str) {}
 pub fn closed() {}
 
+pub fn browse(_: &crate::update::Platform, url: &str) -> bool {
+    let child = std::process::Command::new("xdg-open").arg(url).spawn();
+    child
+        .map(|mut c| std::thread::spawn(move || c.wait()))
+        .is_ok()
+}
 pub fn pick(_: &crate::update::Platform) {
     std::thread::spawn(|| {
         let filter = "Görseller | *.jpg *.jpeg *.png *.webp *.gif *.JPG *.JPEG *.PNG";

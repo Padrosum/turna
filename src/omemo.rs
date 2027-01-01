@@ -47,6 +47,9 @@ struct Keys {
     trust: HashMap<String, Trust>,
     /// Kullanıcının veya karşı tarafın belirlediği sohbet şifrelemesi.
     chats: HashMap<String, bool>,
+    /// Kullanıcının bu cihazdan sildiği mesajlar. Arşivden gelince gösterilmez.
+    #[serde(default)]
+    hidden: std::collections::HashSet<String>,
 }
 /// Bir cihazın anahtarı ve ona güvenilip güvenilmediği.
 pub struct Known {
@@ -162,6 +165,7 @@ impl Keys {
             identities: BTreeMap::new(),
             trust: HashMap::new(),
             chats: HashMap::new(),
+            hidden: Default::default(),
         };
         keys.fill();
         keys
@@ -362,9 +366,9 @@ impl Vault {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("texts"));
     }
-    fn load_texts(&mut self) -> Result<()> {
-        let path = self.path.with_extension("texts");
-        let data = std::fs::read(&path).unwrap_or_default();
+    /// Saklanan metinler sırayla ve dosyanın sonunun sağlam olup olmadığı.
+    fn read_texts(&self) -> Result<(Vec<(String, String)>, bool)> {
+        let data = std::fs::read(self.path.with_extension("texts")).unwrap_or_default();
         let (mut rest, mut list) = (&data[..], vec![]);
         while let Some((len, tail)) = rest.split_at_checked(4) {
             let len = u32::from_be_bytes(len.try_into()?) as usize;
@@ -380,18 +384,48 @@ impl Vault {
                 list.push(pair);
             }
         }
+        Ok((list, rest.is_empty()))
+    }
+    fn write_texts(&self, list: &[(String, String)]) -> Result<()> {
+        let path = self.path.with_extension("texts");
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        for (id, text) in list {
+            tmp.write_all(&self.record(id, text)?)?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(&path)?;
+        Ok(())
+    }
+    fn load_texts(&mut self) -> Result<()> {
+        let (mut list, whole) = self.read_texts()?;
         let extra = list.len().saturating_sub(TEXTS);
-        if extra > TEXTS / 5 || !rest.is_empty() {
+        if extra > TEXTS / 5 || !whole {
             list.drain(..extra);
-            let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            for (id, text) in &list {
-                tmp.write_all(&self.record(id, text)?)?;
-            }
-            tmp.as_file().sync_all()?;
-            tmp.persist(&path)?;
+            self.write_texts(&list)?;
         }
         self.texts = list.into_iter().collect();
         Ok(())
+    }
+    /// Silinen mesajın metnini diskten de çıkarır. Boş kayıt, yeniden çözülmeye
+    /// çalışılmasını önler.
+    pub fn forget(&mut self, id: &str) -> Result<()> {
+        if self.texts.get(id).is_none_or(String::is_empty) {
+            return Ok(());
+        }
+        let (mut list, _) = self.read_texts()?;
+        for (_, text) in list.iter_mut().filter(|(known, _)| known == id) {
+            text.clear();
+        }
+        self.write_texts(&list)?;
+        self.texts.insert(id.into(), String::new());
+        Ok(())
+    }
+    pub fn hide(&mut self, token: String) -> Result<()> {
+        self.keys.hidden.insert(token);
+        self.save()
+    }
+    pub fn hides(&self, token: &str) -> bool {
+        self.keys.hidden.contains(token)
     }
     fn record(&self, id: &str, text: &str) -> Result<Vec<u8>> {
         let nonce = bytes::<12>();
@@ -618,7 +652,8 @@ impl Vault {
             .any(|k| k.device == device && k.trust == Some(Trust::Denied))
     }
 }
-fn message_id(message: &xml::Encrypted) -> String {
+/// Saklanan metnin anahtarı.
+pub fn message_id(message: &xml::Encrypted) -> String {
     let mut data = message.header.iv.data.clone();
     if let Some(payload) = &message.payload {
         data.extend(&payload.data);
@@ -666,6 +701,17 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o77, 0);
         }
+
+        // Silinen metin diskte kalmaz, gizlenen mesaj hatırlanır.
+        efe.forget(&message_id(&first)).unwrap();
+        efe.hide("ada@x/1".into()).unwrap();
+        drop(efe);
+        let mut efe = Vault::open(&b, "efe@x", &[2; 32]).unwrap();
+        assert_eq!(efe.remembered(&first).as_deref(), Some(""));
+        assert!(efe.hides("ada@x/1") && !efe.hides("ada@x/2"));
+        let (texts, _) = efe.read_texts().unwrap();
+        assert!(texts.iter().any(|t| t.1 == "Yanıt"));
+        assert!(!texts.iter().any(|t| t.1.contains("Gizli")));
 
         // Sırası karışan mesajlar çözülür, değiştirilen mesaj reddedilir.
         let sent = ["bir", "iki", "üç"].map(|t| ada.encrypt(Some(t), &to).unwrap().0);

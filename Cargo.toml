@@ -1,6 +1,6 @@
 [package]
 name="turna"
-version="0.4.0"
+version="0.5.0"
 edition="2024"
 publish=false
 [lib]
@@ -26,7 +26,7 @@ slint={version="=1.19.1",default-features=false,features=["std","compat-1-2","re
 slint={version="=1.19.1",default-features=false,features=["backend-winit","unstable-winit-030","unstable-fontique-012","system-tray"]}
 [target.'cfg(target_os="android")'.dependencies]
 jni="0.21"
-slint={version="=1.19.1",default-features=false,features=["backend-android-activity-06"]}
+slint={version="=1.19.1",default-features=false,features=["backend-android-activity-06","unstable-fontique-012"]}
 [profile.dev]
 debug=0
 [profile.release]
