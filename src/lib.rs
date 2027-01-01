@@ -4,6 +4,7 @@ mod net;
 mod omemo;
 mod people;
 mod photo;
+mod places;
 mod session;
 mod shared;
 mod store;
@@ -19,7 +20,7 @@ use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Mate, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Mate, Match, Spot, Member, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -240,6 +241,9 @@ struct State {
     backup: Vec<u8>,
     /// Düzenlemeden önceki taslak.
     kept: String,
+    /// Açık grup araması ve sunucunun üyeleri.
+    search: places::Search,
+    members: Vec<net::Member>,
     /// Kendi profil fotoğrafımız.
     face: Option<photo::Face>,
     out: Option<tokio::sync::mpsc::Sender<Cmd>>,
@@ -557,6 +561,14 @@ impl State {
         w.set_pulse(false);
         w.set_viewing(false);
         w.set_page("".into());
+        w.set_admin(false);
+        w.set_can_invite(false);
+        w.set_members(model(vec![]));
+        w.set_spots(model(vec![]));
+        w.set_spots_more(false);
+        w.set_seeking(0);
+        w.set_place_query("".into());
+        w.set_place_heard("".into());
         w.set_password("".into());
         w.set_account("".into());
         w.set_active("".into());
@@ -697,6 +709,21 @@ impl State {
             }
             Update::Face(id, face) if id == self.account => self.face = face,
             Update::Face(id, face) => self.chat(&id).face = face,
+            Update::Places(query, found, more) => self.places(w, &query, found, more),
+            Update::Near(query, all) => self.near(w, &query, all),
+            Update::Admin(admin, invites) => {
+                w.set_admin(admin);
+                w.set_can_invite(invites);
+            }
+            Update::Members(all) => {
+                self.members = all;
+                self.show_members(w);
+            }
+            Update::Invitation(link) => w.set_invitation(link.into()),
+            Update::Password(who, password) => {
+                w.set_password_for(who.into());
+                w.set_new_password(password.into());
+            }
             Update::Crew(id, rank, crew) => {
                 let c = self.chat(&id);
                 (c.rank, c.crew) = (rank, crew);
@@ -1321,6 +1348,7 @@ pub fn run(platform: update::Platform) {
         s.borrow().send(&w, Cmd::Trust(print.into(), trust));
     });
     people::setup(&w, &state, &platform);
+    places::setup(&w, &state);
     let ui = callback();
     w.on_load_older(move || {
         let (w, s) = ui();
@@ -1848,8 +1876,73 @@ fn preview(w: &Turna, s: &mut State) {
             s.seek = Some((ada.into(), uid));
             s.refresh(w);
         }
+        if mode.contains("spots") || mode.contains("spot-page") {
+            let place = |name: &str, about: &str, lang: &str, n: u32| net::Place {
+                jid: format!(
+                    "{}@gruplar.example.org",
+                    name.to_lowercase().replace(' ', "-")
+                ),
+                name: name.into(),
+                about: about.into(),
+                language: lang.into(),
+                people: (n > 0).then_some(n),
+                near: n == 0,
+            };
+            let all = vec![
+                place(
+                    "Linux Kullanıcıları",
+                    "Linux üzerine sohbet, soru ve yardım. Yeni başlayanlar da hoş geldi.",
+                    "tr",
+                    128,
+                ),
+                place("Linux Support", "General Linux support", "en", 74),
+                place("Linux oyunları", "", "tr", 31),
+            ];
+            s.select(w, "");
+            w.set_tab(2);
+            w.set_place_query("linux".into());
+            w.set_place_heard("linux".into());
+            s.search.query = "linux".into();
+            let near = vec![place("Linux Şanlıurfa", "", "", 0)];
+            s.update(w, Update::Near("linux".into(), near));
+            s.update(
+                w,
+                Update::Places("linux".into(), Some((all, "x".into())), false),
+            );
+            s.refresh(w);
+            w.set_spot(slint::Model::row_data(&w.get_spots(), 1).unwrap());
+        }
+        if mode.contains("desk") || mode.contains("admin") {
+            s.update(w, Update::Admin(true, true));
+            let member = |id: &str, here| net::Member {
+                jid: format!("{id}@example.org"),
+                here,
+                me: id == "deniz",
+            };
+            s.update(
+                w,
+                Update::Members(vec![
+                    member("ada", true),
+                    member("deniz", true),
+                    member("efe", false),
+                ]),
+            );
+            let weak = w.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+                let w = weak.unwrap();
+                w.set_member("ada@example.org".into());
+                w.set_invitation(
+                    "xmpp:example.org?register;preauth=V3rYs3cr3tT0k3nF0rPr3v1ew".into(),
+                );
+                w.set_password_for("ada@example.org".into());
+                w.set_new_password("5f3a9-1c27b-e44d0".into());
+            });
+        }
+        if mode.contains("spot-page") {
+            w.set_page("spot".into());
+        }
         for page in [
-            "settings", "newgroup", "keys", "backup", "restore", "person",
+            "desk", "settings", "newgroup", "keys", "backup", "restore", "person",
         ] {
             if mode.contains(page) {
                 w.set_page(page.trim_start_matches("new").into());

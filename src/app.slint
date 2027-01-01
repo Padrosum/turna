@@ -48,6 +48,10 @@ export struct Friend { id:string, title:string, initial:string, detail:string, o
 /// Grup üyesi. Yetki: 0 konuk, 1 üye, 2 yönetici, 3 kurucu.
 export struct Mate { id:string, title:string, initial:string, detail:string, rank:int, me:bool, here:bool, face:image }
 /// Mesajlarda arama sonucu.
+/// Açık grup.
+export struct Spot { id:string, title:string, initial:string, detail:string, about:string, joined:bool }
+/// Sunucunun üyesi.
+export struct Member { id:string, title:string, initial:string, detail:string, me:bool, here:bool }
 export struct Match { chat:string, uid:int, title:string, text:string, time:string }
 export struct Reaction { emoji:string, count:int }
 export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string, editable:bool, quote-who:string, quote:string, reactions:[Reaction], mine:string }
@@ -257,6 +261,19 @@ component Sure inherits VerticalLayout {
   Action {label:root.confirm;horizontal-stretch:1;clicked=>{root.sure=false;root.done();}}
  }
 }
+/// Seçilip kopyalanabilen metin.
+component Copied inherits VerticalLayout {
+ in property <string> text;
+ property <bool> done;
+ spacing:6px;
+ changed text=>{done=false;}
+ Rectangle {border-radius:10px;border-width:1px;border-color:Theme.edge;background:Theme.ground;
+  VerticalLayout {padding:12px;
+   body:=TextInput {text:root.text;read-only:true;single-line:false;wrap:char-wrap;color:Theme.ink;font-size:14px * Theme.scale;selection-background-color:Theme.primary;selection-foreground-color:#ffffff;}
+  }
+ }
+ Action {label:root.done ? "Kopyalandı" : "Kopyala";clicked=>{body.select-all();body.copy();body.clear-selection();root.done=true;}}
+}
 /// Tam ekran ayar sayfası.
 component Sheet inherits Rectangle {
  in property <string> title;
@@ -426,7 +443,29 @@ export component Turna inherits Window {
  callback cancel();
  callback open(string);
  callback send();
- /// Kenar çubuğu: 0 sohbetler, 1 kişiler.
+ /// Açık gruplar: sorgu, sonuçlar, açılan grup. Durum: 0 aranmadı, 1 aranıyor, 2 bitti.
+ in-out property <string> place-query;
+ in-out property <string> place-heard;
+ in-out property <[Spot]> spots;
+ in-out property <bool> spots-more;
+ in-out property <int> seeking;
+ in-out property <Spot> spot;
+ callback seek-places(string);
+ callback more-places();
+ callback join-place(string);
+ /// Sunucu yönetimi yalnız yöneticide görünür.
+ in-out property <bool> admin;
+ in-out property <bool> can-invite;
+ in-out property <[Member]> members;
+ in-out property <string> member;
+ in-out property <string> invitation;
+ in-out property <string> password-for;
+ in-out property <string> new-password;
+ callback open-desk();
+ callback new-member();
+ callback reset-member(string);
+ callback delete-member(string);
+ /// Kenar çubuğu: 0 sohbetler, 1 kişiler, 2 açık gruplar.
  in-out property <int> tab;
  in-out property <string> query;
  in-out property <[Match]> hits;
@@ -473,15 +512,17 @@ export component Turna inherits Window {
   if marked!=0 {marked=0;return true;}
   if about!=0 {drop-about();return true;}
   if page=="backup" || page=="restore" {if !backup-busy {page="settings";info="";} return true;}
+  if page=="desk" {page="settings";info="";return true;}
   if page!="" {page="";return true;}
   if active!="" && !wide {open("");return true;}
   if tab==0 && query!="" {query="";return true;}
   if tab==1 {if target!="" {target="";}else{tab=0;} return true;}
+  if tab==2 {tab=0;return true;}
   return false;
  }
  forward-focus:surface;
  // Odaktaki alan kapanınca geri tuşu sahipsiz kalmasın.
- changed page => {root.mate="";if !wide || page!="" {surface.focus();}}
+ changed page => {root.mate="";root.member="";root.invitation="";root.new-password="";if !wide || page!="" {surface.focus();}}
  changed active => {marked=0;if !wide {surface.focus();}}
  changed online => {creating=false;surface.focus();}
  surface:=FocusScope {
@@ -543,7 +584,7 @@ export component Turna inherits Window {
      Hint {text:"Pil tasarrufu, telefon uyurken bildirimleri geciktirebilir.";wrap:word-wrap;}
      Action {subtle:true;label:"Arka plana izin ver";clicked=>{root.exempt();}}
     }
-    Choice {options:["Sohbetler",root.requests>0 ? "Kişiler · " + root.requests : "Kişiler"];value:root.tab;pick(i)=>{root.tab=i;root.info="";}}
+    Choice {options:["Sohbetler",root.requests>0 ? "Kişiler · " + root.requests : "Kişiler","Gruplar"];value:root.tab;pick(i)=>{root.tab=i;root.info="";}}
     if root.tab==0: Field {value <=> root.query;hint:"Sohbetlerde ara";init=>{root.query=root.query-heard;}changed heard=>{root.query-heard=self.heard;}}
     if root.tab==1: VerticalLayout {spacing:6px;
      Field {value <=> root.target;hint:"Ara veya adres yaz";init=>{root.target=root.target-heard;}changed heard=>{root.target-heard=self.heard;}enter=>{if root.target-heard!="" {root.open(root.target-heard);}}}
@@ -553,9 +594,15 @@ export component Turna inherits Window {
       Action {subtle:true;label:"Gruba katıl";horizontal-stretch:1;clicked=>{root.join(root.target-heard);}}
      }
     }
+    if root.tab==2: VerticalLayout {spacing:6px;
+     Field {value <=> root.place-query;hint:"Açık gruplarda ara";init=>{root.place-query=root.place-heard;}changed heard=>{root.place-heard=self.heard;}enter=>{root.seek-places(root.place-heard);}}
+     Action {subtle:root.place-heard=="";label:root.seeking==1 ? "Aranıyor…" : root.place-heard=="" ? "Kalabalık grupları göster" : "Ara";clicked=>{root.seek-places(root.place-heard);}}
+    }
     if root.info!="" && root.active=="": Hint { text:root.info; color:root.info==root.notice ? Theme.good : Theme.alert; wrap:word-wrap; }
     if root.tab==0 && root.people.length==0 && root.query-heard=="": Hint {text:"Henüz sohbet yok. Kişiler bölümünden birini seç veya adresini yaz.";wrap:word-wrap;}
     if root.tab==0 && root.people.length==0 && root.hits.length==0 && root.query-heard!="" && root.searched: Hint {text:"Sonuç yok. Yalnız bu cihazda saklanan mesajlarda aranır.";wrap:word-wrap;}
+    if root.tab==2 && root.seeking==0: Hint {text:"Bütün sunuculardaki açık gruplarda arar, ör. linux. Aradığın sözcük search.jabber.network dizinine gider.";wrap:word-wrap;}
+    if root.tab==2 && root.seeking==2 && root.spots.length==0 && root.info=="": Hint {text:"Böyle bir açık grup bulunamadı. Başka bir sözcük dene.";wrap:word-wrap;}
     if root.tab==1 && root.friends.length==0: Hint {text:root.target-heard=="" ? "Kişi eklemek için adresini yaz, ör. deniz@jabber.de" : "Listende böyle biri yok.";wrap:word-wrap;}
     ScrollView {
      vertical-stretch:1;
@@ -583,6 +630,16 @@ export component Turna inherits Window {
        }
        found:=TouchArea {mouse-cursor:pointer;clicked=>{root.open-hit(h.chat,h.uid);}}
       }
+      for g in root.tab==2 ? root.spots : []: Rectangle {
+       height:64px;background:look.has-hover ? Theme.hover : transparent;border-radius:11px;
+       accessible-role:button;accessible-label:g.title + ", " + g.detail;accessible-action-default=>{look.clicked();}
+       HorizontalLayout {padding:9px;spacing:10px;
+        Avatar {initial:g.initial;group:true;}
+        VerticalLayout {horizontal-stretch:1;alignment:center; Ink {text:g.title;font-weight:650;} Hint {text:g.detail;}}
+       }
+       look:=TouchArea {mouse-cursor:pointer;clicked=>{root.info="";root.spot=g;root.page="spot";}}
+      }
+      if root.tab==2 && root.spots-more: Action {subtle:true;label:root.seeking==1 ? "Getiriliyor…" : "Daha fazla göster";clicked=>{root.more-places();}}
       for f in root.tab==1 ? root.friends : []: Rectangle {
        height:f.asked ? 118px : 64px;background:f.id==root.active ? Theme.chosen : pick.has-hover ? Theme.hover : transparent;border-radius:11px;
        accessible-role:button;accessible-label:f.title + (f.online==3 ? ", çevrimiçi" : "");accessible-action-default=>{pick.clicked();}
@@ -812,6 +869,10 @@ export component Turna inherits Window {
   }
   if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
   Rectangle {height:1px;background:Theme.line;}
+  if root.admin: Ink {text:"Sunucu";font-weight:700;}
+  if root.admin: Hint {text:"Bu sunucunun yöneticisisin.";wrap:word-wrap;}
+  if root.admin: Action {subtle:true;label:"Sunucuyu yönet";clicked=>{root.info="";root.page="desk";root.open-desk();}}
+  if root.admin: Rectangle {height:1px;background:Theme.line;}
   Ink {text:"Uygulama";font-weight:700;}
   Action {subtle:true;label:root.release-text;clicked=>{root.upgrade();}}
   if root.restricted: Action {subtle:true;label:"Arka plana izin ver";clicked=>{root.exempt();}}
@@ -908,6 +969,51 @@ export component Turna inherits Window {
   if root.info!="": Hint {text:root.info;color:Theme.alert;wrap:word-wrap;}
   Action {label:"Grubu kur";clicked=>{root.create(private);}}
   Hint {text:"Grup listelenmez, yalnız davet edilenler girebilir.";wrap:word-wrap;horizontal-alignment:center;}
+ }
+ if root.page=="spot": Sheet {
+  title:"Açık grup";
+  close=>{root.page="";}
+  HorizontalLayout {spacing:14px;
+   Avatar {size:72px;height:72px;initial:root.spot.initial;group:true;}
+   VerticalLayout {alignment:center;horizontal-stretch:1;
+    Ink {text:root.spot.title;font-size:20px;font-weight:700;wrap:word-wrap;}
+    Hint {text:root.spot.detail;wrap:word-wrap;}
+   }
+  }
+  if root.spot.about!="": Ink {text:root.spot.about;wrap:word-wrap;}
+  Hint {text:root.spot.id;wrap:char-wrap;}
+  Action {label:root.spot.joined ? "Sohbeti aç" : "Gruba katıl";clicked=>{root.page="";if root.spot.joined {root.open(root.spot.id);}else{root.join-place(root.spot.id);}}}
+  Hint {text:"Açık grupta yazdıklarını herkes okuyabilir, uçtan uca şifrelenmez. Grubun yöneticileri adresini görebilir. Yalnız adın geçince bildirim gelir.";wrap:word-wrap;}
+ }
+ if root.page=="desk": Sheet {
+  title:"Sunucu yönetimi";
+  close=>{root.page="settings";root.info="";}
+  if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
+  if root.can-invite: Ink {text:"Davet";font-weight:700;}
+  if root.can-invite: Hint {text:"Bağlantıyı gönderdiğin kişi bu sunucuda bir hesap açabilir. Her davet tek kullanımlıktır.";wrap:word-wrap;}
+  if root.invitation!="": Copied {text:root.invitation;}
+  if root.can-invite: Action {subtle:root.invitation!="";label:root.invitation=="" ? "Davet oluştur" : "Yeni davet oluştur";clicked=>{root.new-member();}}
+  if root.can-invite: Rectangle {height:1px;background:Theme.line;}
+  Ink {text:root.members.length==0 ? "Üyeler" : "Üyeler · " + root.members.length;font-weight:700;}
+  Hint {text:"Parolasını sıfırlamak veya hesabını silmek için üyeye dokun.";wrap:word-wrap;}
+  VerticalLayout {spacing:3px;
+   for m in root.members: Rectangle {
+    property <bool> opened:!m.me && root.member==m.id;
+    border-radius:11px;background:opened ? Theme.chosen : !m.me && press.has-hover ? Theme.hover : transparent;
+    accessible-role:button;accessible-enabled:!m.me;accessible-label:m.title + ", " + m.detail;accessible-action-default=>{press.clicked();}
+    press:=TouchArea {enabled:!m.me;mouse-cursor:m.me ? default : pointer;clicked=>{root.member=opened ? "" : m.id;}}
+    VerticalLayout {padding:9px;spacing:6px;
+     HorizontalLayout {height:46px;spacing:10px;
+      Avatar {initial:m.initial;online:m.here ? 3 : 0;}
+      VerticalLayout {horizontal-stretch:1;alignment:center; Ink {text:m.title;font-weight:650;} Hint {text:m.detail;}}
+     }
+     if opened && root.password-for==m.id && root.new-password!="": Hint {text:"Yeni parolası aşağıda. Ona güvenli bir yoldan ilet, sayfayı kapatınca bir daha görünmez.";wrap:word-wrap;}
+     if opened && root.password-for==m.id && root.new-password!="": Copied {text:root.new-password;}
+     if opened: Sure {label:"Parolasını sıfırla";confirm:"Evet, sıfırla";done=>{root.reset-member(m.id);}}
+     if opened: Sure {label:"Hesabı sil";confirm:"Evet, kalıcı olarak sil";done=>{root.member="";root.delete-member(m.id);}}
+    }
+   }
+  }
  }
  if root.page=="keys": Sheet {
   title:"Şifreleme";

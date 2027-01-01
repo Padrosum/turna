@@ -32,6 +32,8 @@ pub(super) struct Meta {
     pub blocked: bool,
     /// Listenin başında durur.
     pub pinned: bool,
+    /// Grup herkese açık, yalnız adımız geçince haber verir.
+    pub open: bool,
     /// Profil fotoğrafının kimliği.
     pub face: String,
     /// Kişinin başka uygulamalarda verilmiş etiketleri.

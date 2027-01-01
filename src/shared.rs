@@ -76,6 +76,9 @@ pub fn set_visible(visible: bool) {
 pub fn set_chat(chat: &str) {
     WATCH.lock().unwrap().chat = chat.into();
 }
+/// Sınamalar bildirimi masaüstünde göstermez, burada toplar.
+#[cfg(test)]
+pub static SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// Kullanıcı o sohbete bakmıyorsa sistem bildirimi gösterir.
 pub fn notify(chat: &str, title: &str, body: &str, group: bool) {
     {
@@ -85,7 +88,11 @@ pub fn notify(chat: &str, title: &str, body: &str, group: bool) {
         }
     }
     let body = body.chars().take(240).collect::<String>();
-    crate::system::notify(chat, title, &body, group);
+    #[cfg(test)]
+    SHOWN.lock().unwrap().push(body.clone());
+    if !cfg!(test) {
+        crate::system::notify(chat, title, &body, group);
+    }
 }
 /// Sohbet başka bir cihazda okundu, bildirimi kaldır.
 pub fn clear(chat: &str) {

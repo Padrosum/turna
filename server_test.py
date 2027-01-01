@@ -10,7 +10,7 @@ from pathlib import Path
 
 IMAGE = 'turna-prosody-test'
 PEER = 'turna-omemo-peer'
-TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups']
+TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups']
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -46,7 +46,10 @@ def session(test=None):
     interfaces = {{ "*" }}
     http_interfaces = {{ "*" }}
     http_default_host = "upload.localhost"
-    modules_enabled = {{ "roster", "saslauth", "tls", "disco", "ping", "pep", "blocklist", "bookmarks", "offline", "smacks", "carbons", "mam", "presence", "message", "iq", "register_ibr" }}
+    modules_enabled = {{ "roster", "saslauth", "tls", "disco", "ping", "pep", "blocklist", "bookmarks", "offline", "smacks", "carbons", "mam", "presence", "message", "iq", "register_ibr", "admin_adhoc", "admin_shell", "invites", "invites_adhoc", "invites_register", "turna_users" }}
+plugin_paths = {{ "/eklenti" }}
+admins = {{ "zeynep@localhost" }}
+registration_invite_only = false
 allow_registration = true
     modules_disabled = {{ "s2s" }}
     smacks_hibernation_time = 1
@@ -63,8 +66,9 @@ allow_registration = true
       http_file_share_access = {{ "localhost" }}
     ''')
         start = ' && '.join([f'prosodyctl --config /test/prosody.cfg.lua register {u} localhost test-only'
-                             for u in ('ada', 'efe', 'can', 'defne', 'bot')] + ['exec prosody --config /test/prosody.cfg.lua'])
+                             for u in ('ada', 'efe', 'can', 'defne', 'bot', 'zeynep')] + ['exec prosody --config /test/prosody.cfg.lua'])
         run('docker', 'run', '-d', '--name', name, '--user', 'prosody', '-v', f'{d}:/test:ro',
+            '-v', f'{Path(__file__).resolve().parent}/server:/eklenti:ro',
             '-p', f'127.0.0.1:{xmpp}:5222', '-p', f'127.0.0.1:{http}:5280', IMAGE, 'sh', '-c', start,
             stdout=subprocess.DEVNULL)
         try:

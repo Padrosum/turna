@@ -1409,3 +1409,172 @@ fn manages_groups() {
     ada.send(Cmd::Rank(room.clone(), j("efe"), 1));
     crew(&efe, 1, &[(a, 3), (e, 1)]);
 }
+/// Yönetici üyeleri görür, davet eder, parola verir ve hesap siler. Üye yapamaz.
+#[test]
+fn runs_the_server() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let rights = |user: &User| {
+        user.wait("yetki", |u| match u {
+            Update::Admin(admin, invites) => Some((*admin, *invites)),
+            _ => None,
+        })
+    };
+    let boss = login("zeynep", "test-only");
+    assert_eq!(rights(&boss), (true, true));
+    let efe = login("efe", "test-only");
+    assert_eq!(rights(&efe), (false, false));
+
+    let members = |want: &[(&str, bool)]| {
+        boss.wait("üyeler", |u| match u {
+            Update::Members(all) => {
+                let all = all
+                    .iter()
+                    .map(|m| (m.jid.split('@').next().unwrap(), m.here));
+                all.eq(want.iter().copied()).then_some(())
+            }
+            _ => None,
+        })
+    };
+    boss.send(Cmd::Desk);
+    members(&[
+        ("ada", false),
+        ("bot", false),
+        ("can", false),
+        ("defne", false),
+        ("efe", true),
+        ("zeynep", true),
+    ]);
+
+    boss.send(Cmd::NewMember);
+    let link = boss.wait("davet", |u| match u {
+        Update::Invitation(link) => Some(link.clone()),
+        _ => None,
+    });
+    assert!(
+        !crate::invite(&link).is_empty() && crate::invite(&link) != link,
+        "{link}"
+    );
+
+    boss.send(Cmd::Password(j("can")));
+    let password = boss.wait("parola", |u| match u {
+        Update::Password(who, password) if who == "can@localhost" => Some(password.clone()),
+        _ => None,
+    });
+    login("can", &password).online();
+    let closed = |u: &Update| matches!(u, Update::Closed(_)).then_some(());
+    login("can", "test-only").wait("eski parola", closed);
+
+    boss.send(Cmd::Delete(j("defne")));
+    boss.wait("silindi", |u| {
+        matches!(u, Update::Members(all) if all.iter().all(|m| !m.jid.starts_with("defne")))
+            .then_some(())
+    });
+    login("defne", "test-only").wait("silinen hesap", closed);
+
+    // Yetki sunucuda denetlenir, düğmeyi görmeyen üye isteği elle yollasa da olmaz.
+    for cmd in [
+        Cmd::Delete(j("ada")),
+        Cmd::Password(j("ada")),
+        Cmd::NewMember,
+    ] {
+        efe.send(cmd);
+        efe.failed("kabul etmedi");
+    }
+    login("ada", "test-only").online();
+
+    // Bu sunucu dışarı çıkamaz, dizin yanıtsız kalınca arama yine biter.
+    efe.send(Cmd::Places("linux".into(), String::new()));
+    efe.wait("dizin", |u| {
+        matches!(u, Update::Places(_, None, false)).then_some(())
+    });
+}
+/// Gerçek dizinde arar. Bir davet ister: `TURNA_INVITES="kod"`. Hesabı sonra sil.
+#[test]
+#[ignore = "Gerçek sunucuda hesap açar"]
+fn finds_places() {
+    #[allow(deprecated)]
+    let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
+    let (out, rx) = mpsc::channel(8);
+    let (tx, events) = std::sync::mpsc::channel();
+    let (_stop, cancel) = tokio::sync::oneshot::channel();
+    let start = Start {
+        jid: address("sinama1@turnachat.duckdns.org").unwrap(),
+        password: format!("{}-{}", random(), random()),
+        server: String::new(),
+        patient: false,
+        saved: false,
+        create: Some(std::env::var("TURNA_INVITES").unwrap().trim().into()),
+        vault: None,
+    };
+    launch(start, rx, tx, cancel);
+    let user = User {
+        out,
+        events,
+        queue: Default::default(),
+        _stop,
+    };
+    user.online();
+    std::thread::sleep(Duration::from_secs(2));
+    let seek = |query: &str, after: &str| {
+        user.send(Cmd::Places(query.into(), after.into()));
+        let (all, next) = user
+            .wait(query, |u| match u {
+                Update::Places(q, found, _) if q == query => Some(found.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("dizin yanıt vermedi: {query:?} {after:?}"));
+        println!("{query:?}: {} grup, sonraki {next:?}", all.len());
+        for p in all.iter().take(5) {
+            println!("  {} | {} | {:?} | {}", p.jid, p.name, p.people, p.language);
+        }
+        (all, next)
+    };
+    let (first, next) = seek("linux", "");
+    assert!(!first.is_empty() && !next.is_empty());
+    let (second, _) = seek("linux", &next);
+    assert!(second.iter().all(|p| !first.contains(p)));
+    seek("türkçe", "");
+    seek("test", "");
+    assert!(!seek("", "").0.is_empty());
+}
+/// Açık grup bulunur, katılınır ve yalnız adı geçen kişiye bildirim gider.
+#[test]
+fn open_groups() {
+    let id = "acik-gol@rooms.localhost";
+    let config = "{ persistent = true, public = true, name = 'Açık Göl' }";
+    let create = format!("muc:create('{id}', {config})");
+    let made = docker(&[
+        "prosodyctl",
+        "--config",
+        "/test/prosody.cfg.lua",
+        "shell",
+        &create,
+    ]);
+    let made = String::from_utf8_lossy(&made.stdout).into_owned();
+    assert!(made.contains(id), "{made}");
+    let dir = tempfile::tempdir().unwrap();
+    let [ada, efe] = ["ada", "efe"].map(|n| secure(n, &dir.path().join(n)));
+    std::thread::sleep(Duration::from_secs(2)); // Grup sunucusu bulunsun.
+    efe.send(Cmd::Places("acik".into(), String::new()));
+    let near = efe.wait("yakındakiler", |u| match u {
+        Update::Near(_, all) => Some(all.clone()),
+        _ => None,
+    });
+    assert_eq!(near.len(), 1);
+    assert_eq!((near[0].jid.as_str(), near[0].near), (id, true));
+    for user in [&ada, &efe] {
+        user.send(Cmd::Join(id.into()));
+        user.joined(id);
+        user.wait("grup bilgisi", |u| {
+            matches!(u, Update::Group(r, Some(_), _) if r == id).then_some(())
+        });
+    }
+    let room = address(id).unwrap();
+    for text in ["sessiz mesaj", "selam Efe, sesli mesaj"] {
+        ada.send(Cmd::Text(room.clone(), text.into()));
+        assert_eq!(efe.line(text).0, id);
+    }
+    let shown = crate::shared::SHOWN.lock().unwrap().join("\n");
+    assert!(shown.contains("sesli mesaj"), "{shown}");
+    assert!(!shown.contains("sessiz mesaj"), "{shown}");
+}

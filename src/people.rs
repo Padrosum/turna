@@ -299,7 +299,7 @@ impl Chat {
         self.lines.iter().any(|l| l.uid == uid)
     }
 }
-const OFFLINE: &str = "Bağlantı yok. Bağlanınca tekrar dene.";
+pub const OFFLINE: &str = "Bağlantı yok. Bağlanınca tekrar dene.";
 /// Açık sohbetle ilgili isteği bağlantı varsa gönderir.
 fn command(w: &Turna, s: &State, cmd: impl FnOnce(tokio_xmpp::jid::BareJid) -> Cmd) {
     if !s.linked {

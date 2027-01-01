@@ -9,13 +9,17 @@ use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
 mod about;
 mod crew;
+mod desk;
 mod face;
 mod past;
 mod people;
+mod places;
 use about::{About, Act, Change};
 pub use crew::Mate;
+pub use desk::Member;
 use past::Meta;
 pub use past::{Hit, fold};
+pub use places::Place;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
@@ -136,6 +140,13 @@ pub enum Cmd {
     Keep(u32),
     Backup(String),
     Restore(Vec<u8>, String),
+    /// Açık gruplarda ara: sorgu ve sonraki sayfanın başı, ilk sayfada boş.
+    Places(String, String),
+    /// Sunucu yönetimi: üyeler, yeni davet, yeni parola, hesap silme.
+    Desk,
+    NewMember,
+    Password(BareJid),
+    Delete(BareJid),
     /// Çıkış: bu cihazın anahtarlarını sunucudan ve diskten sil. Kanal, iş bitene
     /// kadar oturumu açık tutar.
     Forget(#[allow(dead_code)] tokio::sync::oneshot::Sender<()>),
@@ -235,6 +246,18 @@ pub enum Update {
     Typing(String, String, bool),
     /// Gönderilemeyen metin taslağa geri döner.
     Unsent(String, String),
+    /// Dizinde bulunanlar: sorgu, gruplar ve sonraki sayfanın başı. `true` ise
+    /// öncekilere eklenir, yanıt gelmediyse boştur.
+    Places(String, Option<(Vec<Place>, String)>, bool),
+    /// Kendi sunucumuzda bulunan açık gruplar.
+    Near(String, Vec<Place>),
+    /// Sunucunun yöneticisiyiz, davet de oluşturabiliyoruz.
+    Admin(bool, bool),
+    Members(Vec<Member>),
+    /// Yeni davet bağlantısı.
+    Invitation(String),
+    /// Üyenin yeni parolası.
+    Password(String, String),
     /// Hata olmayan kısa bilgi.
     Notice(String),
     Closed(String),
@@ -559,6 +582,10 @@ enum Ask {
     FaceData(String, String),
     /// Yayımlanan fotoğraf, bilgisi mi, son deneme mi.
     Portrait(Vec<u8>, bool, bool),
+    Tools,
+    Run(desk::Task),
+    Places(String, bool),
+    Near(String),
     Crew(BareJid, u8),
     Rank(BareJid, BareJid, u8),
     Form(BareJid, String),
@@ -721,6 +748,7 @@ struct Session {
     names: HashMap<String, String>,
     upload: Option<(Jid, u64)>,
     conference: Option<String>,
+    desk: desk::Desk,
     seen: HashMap<String, VecDeque<Seen>>,
     /// Sohbet başına okunan son mesajın arşiv kimliği.
     marks: HashMap<String, String>,
@@ -822,6 +850,7 @@ async fn run(
         names: HashMap::new(),
         upload: None,
         conference: None,
+        desk: Default::default(),
         seen: HashMap::new(),
         marks: HashMap::new(),
         newest: HashMap::new(),
@@ -981,8 +1010,13 @@ impl Session {
             };
             self.info(domain.clone(), Ask::Service(domain.clone()))
                 .await;
-            self.ask(Some(domain), IqRequest::Get(query.into()), Ask::Services)
-                .await;
+            self.ask(
+                Some(domain.clone()),
+                IqRequest::Get(query.into()),
+                Ask::Services,
+            )
+            .await;
+            self.ask_tools(domain).await;
         }
         for room in self.rooms.keys().cloned().collect::<Vec<_>>() {
             self.enter(&room).await;
@@ -1209,6 +1243,11 @@ impl Session {
             Cmd::Block(jid, on) => self.block(jid, on).await,
             Cmd::Pin(chat, on) => self.pin(chat, on),
             Cmd::Face(data) => self.pick_face(data).await,
+            Cmd::Places(query, after) => self.seek_places(query, after).await,
+            Cmd::Desk => self.open_desk().await,
+            Cmd::NewMember => self.invite_member().await,
+            Cmd::Password(who) => self.reset_password(who).await,
+            Cmd::Delete(who) => self.delete_member(who).await,
             Cmd::Crew(room) => self.ask_crew(room).await,
             Cmd::Rank(room, who, rank) => self.set_rank(room, who, rank).await,
             Cmd::Rename(room, name) => self.rename(room, name).await,
@@ -2081,6 +2120,10 @@ impl Session {
             Ask::Face(chat) => self.face_answer(chat, payload).await,
             Ask::FaceData(chat, id) => self.face_data(chat, id, payload),
             Ask::Portrait(data, info, last) => self.face_published(data, info, last, failed).await,
+            Ask::Tools => self.tools(payload),
+            Ask::Run(task) => self.ran(task, payload),
+            Ask::Places(query, more) => self.places(query, more, payload),
+            Ask::Near(query) => self.near(query, payload),
             Ask::Crew(room, rank) => self.crew_answer(room, rank, payload),
             Ask::Rank(room, who, rank) => self.ranked(room, who, rank, failed).await,
             Ask::Form(room, name) => self.form(room, name, payload).await,
@@ -2175,14 +2218,19 @@ impl Session {
             }
             Ask::Room(room) => {
                 let mut private = false;
+                let mut open = None;
                 if let Some(Ok(info)) = payload.map(DiscoInfoResult::try_from) {
                     let has = |f: &str| info.features.contains(f);
                     private = has("muc_nonanonymous") && has("muc_membersonly");
+                    open = Some(!has("muc_membersonly"));
                     let name = info.identities.into_iter().find_map(|i| i.name);
                     self.name(&room, name);
                 }
                 if let Some(state) = self.rooms.get_mut(&room) {
                     state.private = Some(private);
+                }
+                if let Some(open) = open {
+                    self.meta(&room.to_string()).open = open;
                 }
                 self.pump().await;
             }
@@ -2654,8 +2702,8 @@ impl Session {
         }
         self.passed_by(&a, at);
         if !known && !hidden {
-            if a.fresh && !a.own && !read && !gone {
-                let text = about::shown(&a.text, &link);
+            let text = about::shown(&a.text, &link);
+            if a.fresh && !a.own && !read && !gone && self.loud(&a, &text) {
                 let group = !a.sender.is_empty();
                 let text = if group {
                     format!("{}: {text}", a.sender)
