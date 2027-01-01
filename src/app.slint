@@ -42,9 +42,14 @@ export struct Guest { id:string, title:string, chosen:bool }
 /// Durum: 0 engelli, 1 güvenilir, 2 doğrulanmış, 3 onay bekliyor.
 export struct Key { who:string, text:string, id:string, state:int }
 export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool }
-export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool }
+export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string }
 export struct Spliced { text:string, at:int }
 struct Shelf { name:string, icon:string, items:[string] }
+/// Ekran klavyesinde henüz bitmemiş sözcük, kutu odağı bırakınca metne yazılır.
+global Typing {
+ in-out property <bool> on;
+ in-out property <bool> taken;
+}
 component Ink inherits Text { color:Theme.ink; font-size:15px * Theme.scale; vertical-alignment:center; overflow:elide; }
 component Hint inherits Ink { color:Theme.hint; font-size:13px * Theme.scale; }
 component Action inherits Rectangle {
@@ -58,7 +63,52 @@ component Action inherits Rectangle {
  border-radius:10px;
  if icon.width>0: Image { source:root.icon; colorize:root.subtle ? Theme.ink : Theme.on; width:24px; height:24px; }
  caption:=Ink { visible:root.icon.width==0; width:100%; text:root.label; horizontal-alignment:center; color:root.subtle ? Theme.ink : Theme.on; font-weight:600; }
- touch:=TouchArea { mouse-cursor:pointer; clicked=>{root.clicked();} }
+ touch:=TouchArea { mouse-cursor:pointer; clicked=>{Typing.taken=Typing.on; if Typing.on {sink.focus();} root.clicked();} }
+ sink:=FocusScope { width:0px; height:0px; focus-on-click:false; }
+}
+/// Sesli mesaj: çal düğmesi, ilerleme çubuğu ve süre.
+component Player inherits HorizontalLayout {
+ in property <bool> light;
+ in property <bool> active;
+ in property <float> at;
+ in property <string> text;
+ callback clicked;
+ spacing:10px;
+ Rectangle {
+  width:42px;height:42px;border-radius:21px;background:root.light ? #ffffff : Theme.primary;
+  accessible-role:button;accessible-label:root.active ? "Duraklat" : "Sesli mesajı dinle";accessible-action-default=>{tap.clicked();}
+  Image {width:22px;height:22px;source:root.active ? @image-url("pause.svg") : @image-url("play.svg");colorize:root.light ? Theme.own : Theme.on;}
+  tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
+ }
+ VerticalLayout {
+  horizontal-stretch:1;alignment:center;spacing:5px;
+  Rectangle {
+   height:4px;border-radius:2px;background:root.light ? #ffffff50 : Theme.edge;
+   Rectangle {x:0px;width:parent.width * clamp(root.at,0,1);border-radius:2px;background:root.light ? #ffffff : Theme.primary;}
+  }
+  Text {text:root.text;font-size:13px * Theme.scale;color:root.light ? #ffffff : Theme.ink;overflow:elide;}
+ }
+}
+/// Dosya veya video: adı ve indirme durumu.
+component FileRow inherits Rectangle {
+ in property <bool> light;
+ in property <string> name;
+ in property <string> text;
+ callback clicked;
+ accessible-role:button;accessible-label:root.name + ", " + root.text;accessible-action-default=>{tap.clicked();}
+ HorizontalLayout {
+  spacing:10px;
+  Rectangle {
+   width:42px;height:42px;border-radius:21px;background:root.light ? #ffffff : Theme.primary;
+   Image {width:22px;height:22px;source:@image-url("clip.svg");colorize:root.light ? Theme.own : Theme.on;}
+  }
+  VerticalLayout {
+   horizontal-stretch:1;alignment:center;spacing:2px;
+   Text {text:root.name;font-size:15px * Theme.scale;font-weight:600;color:root.light ? #ffffff : Theme.ink;overflow:elide;}
+   Text {text:root.text;font-size:13px * Theme.scale;color:root.light ? Theme.own-time : Theme.hint;overflow:elide;}
+  }
+ }
+ tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 /// Hesap açılabilen sunucular, önerilen başta.
 component Servers inherits HorizontalLayout {
@@ -75,6 +125,9 @@ component Field inherits Rectangle {
  callback enter;
  callback splice(string,int,string)->Spliced;
  callback focused;
+ property <bool> typing:edit.preedit-text!="";
+ /// Klavyede henüz bitmemiş sözcük de sayılır.
+ out property <bool> empty:value=="" && edit.preedit-text=="";
  public function insert(s:string) {
   let next = root.splice(edit.text,edit.cursor-position-byte-offset,s);
   edit.text = next.text;
@@ -84,7 +137,8 @@ component Field inherits Rectangle {
  forward-focus:edit;
  min-height:48px; preferred-height:48px; max-height:48px; min-width:40px;
  background:Theme.field; border-width:1px; border-color:edit.has-focus ? Theme.focus : Theme.edge; border-radius:10px;
- if value=="" && edit.preedit-text=="": Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px * Theme.scale; }
+ if empty: Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px * Theme.scale; }
+ changed typing=>{Typing.on=typing;}
  edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:Theme.ink; font-size:16px * Theme.scale; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} changed has-focus=>{if self.has-focus {root.focused();}} }
 }
 component Emojis inherits Rectangle {
@@ -213,6 +267,22 @@ export component Turna inherits Window {
  in-out property <int> marked;
  callback erase(int,bool);
  callback browse(string);
+ /// Kayıt: 0 yok, 1 sürüyor, 2 gönderilmeyi bekliyor.
+ in-out property <int> recording;
+ in-out property <bool> record-live;
+ in-out property <string> record-for;
+ in-out property <string> record-text;
+ callback record();
+ callback record-stop();
+ callback record-send();
+ callback record-drop();
+ in-out property <string> playing;
+ in-out property <bool> playing-active;
+ in-out property <float> voice-at;
+ in-out property <string> voice-text;
+ callback listen(string);
+ callback voice-tick();
+ Timer {interval:200ms;running:root.playing-active || root.recording==1;triggered=>{root.voice-tick();}}
  /// Her artışta sohbet sonuna inilir.
  in-out property <int> bottom;
  in-out property <bool> older;
@@ -258,6 +328,7 @@ export component Turna inherits Window {
  callback leave();
  callback invite(string);
  callback pick();
+ callback pick-file();
  callback fetch(string);
  callback exempt();
  callback quit();
@@ -417,10 +488,10 @@ export component Turna inherits Window {
       }
       bubble:=Rectangle {
        property <bool> shot:m.photo.width>0;
-       width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : 220px),who.preferred-width + 28px));
+       width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : m.voice || m.file!="" ? 250px : 220px),who.preferred-width + 28px));
        height:content.preferred-height; y:0px; x:m.own ? parent.width - self.width : 0px;
        border-radius:15px; background:m.own ? Theme.own : Theme.other;
-       accessible-role:list-item;accessible-label:m.body;accessible-action-default=>{root.marked=marked ? 0 : m.uid;}
+       accessible-role:list-item;accessible-label:m.voice ? "Sesli mesaj" : m.file!="" ? m.file : m.body;accessible-action-default=>{root.marked=marked ? 0 : m.uid;}
        TouchArea {clicked=>{root.marked=marked ? 0 : m.uid;}}
        content:=VerticalLayout { padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:7px;spacing:3px;
         who:=Text {text:m.sender;visible:m.sender!="";height:m.sender=="" ? 0px : self.preferred-height;overflow:elide;font-size:13px;font-weight:700;color:Theme.alert;}
@@ -429,7 +500,9 @@ export component Turna inherits Window {
          accessible-role:button;accessible-label:"Fotoğrafı büyüt";accessible-action-default=>{big.clicked();}
          big:=TouchArea {mouse-cursor:pointer;clicked=>{root.viewed=m.photo;root.viewed-id=m.uid;root.viewing=true;}}
         }
-        if m.link!="" && !shot: Action {subtle:!m.own;label:m.status;clicked=>{root.fetch(m.link);}}
+        if m.voice: Player {light:m.own;active:root.playing==m.link && root.playing-active;at:root.playing==m.link ? root.voice-at : 0;text:root.playing==m.link ? root.voice-text : m.status;clicked=>{root.listen(m.link);}}
+        if m.file!="": FileRow {light:m.own;name:m.file;text:m.status;clicked=>{root.fetch(m.link);}}
+        if m.link!="" && !shot && !m.voice && m.file=="": Action {subtle:!m.own;label:m.status;clicked=>{root.fetch(m.link);}}
         body:=Text {visible:m.link=="";height:m.link=="" ? self.preferred-height : 0px;text:m.body;wrap:word-wrap;color:m.gone ? (m.own ? Theme.own-time : Theme.hint) : m.own ? #ffffff : Theme.text;font-italic:m.gone;font-size:(m.emoji ? 36px : 16px) * Theme.scale;font-family:m.emoji ? Theme.emoji : "";}
         Text {text:m.time;horizontal-alignment:right;font-size:11px;color:m.own ? Theme.own-time : Theme.hint;}
        }
@@ -438,14 +511,26 @@ export component Turna inherits Window {
     }
    }
    if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
-   if root.sending: Hint {text:"Fotoğraf gönderiliyor…";}
+   if root.sending: Hint {text:"Gönderiliyor…";}
    if !root.joined: Action {label:"Gruba katıl";clicked=>{root.join(root.active);}}
-   if root.joined: VerticalLayout {spacing:8px;
+   if root.joined && root.recording>0 && root.record-for==root.active: HorizontalLayout {spacing:root.wide ? 8px : 4px;
+    Action {subtle:true;label:root.recording==1 ? "Vazgeç" : "Sil";clicked=>{if !root.sending {root.record-drop();}}}
+    if root.recording==1: HorizontalLayout {horizontal-stretch:1;spacing:8px;alignment:center;
+     Rectangle {width:10px;Rectangle {width:10px;height:10px;border-radius:5px;background:Theme.alert;visible:root.record-live;}}
+     Ink {text:root.record-text;font-weight:600;}
+    }
+    if root.recording==2: Player {horizontal-stretch:1;active:root.playing=="taslak" && root.playing-active;at:root.playing=="taslak" ? root.voice-at : 0;text:root.playing=="taslak" ? root.voice-text : root.record-text;clicked=>{root.listen("taslak");}}
+    if root.recording==1 && root.record-live: Action {subtle:true;label:"Durdur";clicked=>{root.record-stop();}}
+    if root.recording==2 || root.record-live: Action {label:"Gönder";clicked=>{root.record-send();}}
+   }
+   if root.joined && !(root.recording>0 && root.record-for==root.active): VerticalLayout {spacing:8px;
     HorizontalLayout {spacing:root.wide ? 8px : 4px;
-     Action {subtle:true;icon:@image-url("photo.svg");label:"Fotoğraf gönder";clicked=>{if !root.sending {root.pick();}}}
+     if root.wide || message.empty: Action {subtle:true;icon:@image-url("clip.svg");label:"Dosya veya video gönder";clicked=>{if !root.sending {root.pick-file();}}}
+     if root.wide || message.empty: Action {subtle:true;icon:@image-url("photo.svg");label:"Fotoğraf gönder";clicked=>{if !root.sending {root.pick();}}}
      Action {subtle:true;icon:@image-url("emoji.svg");label:root.picking ? "Emojileri kapat" : "Emoji ekle";clicked=>{if !root.wide {message.release();} root.picking=!root.picking;}}
      message:=Field {value <=> root.draft;hint:root.secure ? "Şifreli mesaj yaz" : "Mesaj yaz";horizontal-stretch:1;enter=>{root.send();}splice(t,at,s)=>{return root.splice(t,at,s);}focused=>{if !root.wide {root.picking=false;}}}
-     Action {label:"Gönder";clicked=>{root.send();}}
+     if message.empty: Action {icon:@image-url("mic.svg");label:"Sesli mesaj kaydet";clicked=>{if !root.sending {if !root.wide {message.release();} root.picking=false;root.record();}}}
+     if !message.empty: Action {label:"Gönder";clicked=>{root.send();if Typing.taken {message.focus();}}}
     }
     if root.picking: Emojis {pick(s)=>{message.insert(s);}}
    }
@@ -500,7 +585,7 @@ export component Turna inherits Window {
   title:"Şifreleme";
   close=>{root.page="";}
   Switch {label:"Uçtan uca şifrele";on:root.secure;clicked=>{root.set-secure(!root.secure);}}
-  Hint {text:root.secure ? "Mesajları ve fotoğrafları yalnız aşağıdaki cihazlar açabilir. Sunucu kiminle ve ne zaman yazıştığını yine görür." : "Bu sohbetteki mesajları sunucular okuyabilir.";wrap:word-wrap;}
+  Hint {text:root.secure ? "Mesajları, fotoğrafları ve sesleri yalnız aşağıdaki cihazlar açabilir. Sunucu kiminle ve ne zaman yazıştığını yine görür." : "Bu sohbetteki mesajları sunucular okuyabilir.";wrap:word-wrap;}
   if root.info!="": Hint {text:root.info;color:Theme.alert;wrap:word-wrap;}
   Rectangle {height:1px;background:Theme.line;}
   Ink {text:"Bu cihazın parmak izi";font-weight:700;}

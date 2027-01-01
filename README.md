@@ -24,11 +24,13 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 
 - **Taslaklarını kaybetmeden sohbet değiştir.** Birine cevap yazarken başka bir konuşmaya geçersen dönünce yazdığını bulursun.
 - **Yeni mesajları listeden takip et.** Son mesajı, saatini ve okunmamış mesaj sayısını bir arada gör.
-- **Uçtan uca şifreli yazış.** Karşı tarafın uygulaması OMEMO destekliyorsa mesajların ve fotoğrafların yalnız ikinizin cihazlarında açılır.
+- **Uçtan uca şifreli yazış.** Karşı tarafın uygulaması OMEMO destekliyorsa mesajların, fotoğrafların, dosyaların ve sesli mesajların yalnız ikinizin cihazlarında açılır.
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
 - **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
 - **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
 - **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
+- **Dosya ve video gönder.** Ataşa dokun, 100 MB’a kadar her tür dosyayı seç. Gelen dosya İndirilenler’e kaydedilir ve oradan açılır.
+- **Sesli mesaj gönder.** Mikrofona dokun, konuş, istersen önce dinle, sonra gönder. Gelen sesli mesaj sohbetin içinde çalar.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
 - **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
@@ -69,6 +71,24 @@ Linux’ta ve Android’de aynı hesapla giriş yapman yeterli, ayrıca bir ayar
 
 Bunun için sunucunun mesaj kopyalarını (XEP-0280), mesaj arşivini (XEP-0313) ve kişisel kayıtları (XEP-0163) desteklemesi gerekir. Yaygın sunucuların çoğunda bunlar vardır. Taslaklar cihazda kalır.
 
+## Sesli mesaj
+
+Yazı kutusu boşken sağdaki mikrofona dokun. **Durdur** kaydı bitirir ve önce dinlemene izin verir, **Gönder** hemen yollar, **Vazgeç** siler. Bir kayıt en çok 10 dakika sürer.
+
+- Mikrofon yalnız kayıt sırasında açıktır. Android’de uygulamadan çıkarsan kayıt durur, o ana kadarki bölüm seni bekler.
+- Gelen ses sen dokununca iner. Çözülmüş hâli cihazında dosya olarak saklanmaz.
+- Kayıt AAC (`.m4a`) biçimindedir. Opus, MP3 ve AMR gibi biçimlerde gelen sesler de çalar.
+- Linux’ta kayıt ve çalma için `ffmpeg` gerekir.
+
+## Dosya ve video
+
+Ataş düğmesi her tür dosyayı **olduğu gibi** gönderir. Dosya olarak seçtiğin fotoğraf küçültülmez ve konum bilgisi de içinde kalır, bunu istemiyorsan kamera düğmesini kullan.
+
+- Sınır 100 MB’dır. Sunucunun sınırı daha düşükse o geçerlidir ve Turna bunu söyler.
+- Gelen dosya sen dokununca iner. Video, belge ve benzeri dosyalar ikinci dokunuşta açılır. Program, betik ve web sayfası gibi çalışabilen dosyaları Turna açmaz, yalnız kaydeder.
+- Şifreli sohbette dosyanın adı sunucuya verilmez, karşı taraf da onu `dosya.pdf` gibi görür. Sunucu yalnız boyutunu ve uzantısını öğrenir.
+- Android’de dosya indirmek için Android 10 veya üstü gerekir.
+
 ## Mesaj silme
 
 Mesaja dokununca altında seçenekler çıkar. Açık fotoğrafta **Sil…** düğmesini kullan.
@@ -91,7 +111,7 @@ Sunucun mesajın kopyasını arşivinde tutmayı sürdürebilir. Gönderilmiş f
 ## Arka planda
 
 - **Android** bağlantıyı açık tutmak için kalıcı, sessiz bir bildirim gösterir. Uygulamayı son kullanılanlardan silsen de mesajlar gelir. Telefon uyurken gecikme olmaması için **Ayarlar**’daki **Arka plana izin ver** düğmesine dokun. Telefonu yeniden başlattığında Turna’yı bir kez açman gerekir.
-- **Linux** pencereyi kapattığında sistem tepsisinde çalışmayı sürdürür. Tamamen kapatmak için tepsi menüsündeki **Kapat**’ı veya **Ayarlar**’daki **Turna’yı kapat**’ı kullan. Bildirimler için `notify-send`, fotoğraf seçmek için `zenity` veya `kdialog`, renkli emoji için Noto Color Emoji yazı tipi gerekir.
+- **Linux** pencereyi kapattığında sistem tepsisinde çalışmayı sürdürür. Tamamen kapatmak için tepsi menüsündeki **Kapat**’ı veya **Ayarlar**’daki **Turna’yı kapat**’ı kullan. Bildirimler için `notify-send`, fotoğraf ve dosya seçmek için `zenity` veya `kdialog`, sesli mesaj için `ffmpeg`, renkli emoji için Noto Color Emoji yazı tipi gerekir.
 
 ## Bir sonraki açılışta
 
@@ -108,7 +128,7 @@ Geçmişin sunucundaki arşivden gelir, ne kadar saklanacağını sunucun belirl
 
 Şifreli bir mesaj yalnız bir kez çözülebilir. Bu yüzden Turna son 5000 şifreli mesajın metnini ve şifreleme anahtarlarını cihazında, anahtarı parola anahtarlığında (Android’de Keystore korumasında) duran şifreli bir dosyada tutar. Şifresiz mesajlar cihaza yazılmaz. **Çıkış** bu dosyayı siler ve cihazını hesabının listesinden kaldırır. Eski şifreli mesajlar bu cihazda bir daha okunamaz.
 
-Gönderdiğin fotoğraf sunucunun dosya alanına yüklenir. Şifreli sohbette dosya da şifrelidir, sunucu içeriğini göremez. Şifresiz sohbette bağlantısını bilen herkes fotoğrafı açabilir.
+Gönderdiğin fotoğraf, dosya ve sesli mesaj sunucunun dosya alanına yüklenir. Şifreli sohbette dosya da şifrelidir, sunucu içeriğini göremez. Şifresiz sohbette bağlantısını bilen herkes dosyayı açabilir.
 
 Turna ile sunucun arasındaki bağlantı her zaman STARTTLS ile şifrelenir. Uçtan uca şifreleme kapalıysa sunucu mesajlarını okuyabilir ve saklayabilir.
 

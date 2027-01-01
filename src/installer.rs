@@ -3,7 +3,7 @@ use crate::{system::with_env, update::Platform};
 use jni::objects::{JObject, JString, JValue};
 use std::io::Write;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const MIME: &str = "application/vnd.android.package-archive";
+pub const MIME: &str = "application/vnd.android.package-archive";
 
 pub fn stage(
     app: &Platform,
@@ -20,7 +20,10 @@ pub fn stage(
             "https://github.com/Padrosum/turna/releases/download/v{version}/Turna-arm64.apk"
         ));
     }
-    let data = download()?;
+    save(app, &format!("Turna-{version}.apk"), MIME, &download()?)
+}
+/// Dosyayı İndirilenler'e yazar ve adresini verir. Android 10 gerekir.
+pub fn save(app: &Platform, name: &str, mime: &str, data: &[u8]) -> Result<String> {
     with_env(app, |env, activity| {
         let resolver = env
             .call_method(
@@ -39,9 +42,9 @@ pub fn stage(
             .l()?;
         let values = env.new_object("android/content/ContentValues", "()V", &[])?;
         for (k, v) in [
-            ("_display_name", format!("Turna-{version}.apk")),
-            ("mime_type", MIME.into()),
-            ("is_pending", "1".into()),
+            ("_display_name", name),
+            ("mime_type", mime),
+            ("is_pending", "1"),
         ] {
             let key = env.new_string(k)?;
             let value = env.new_string(v)?;
@@ -61,7 +64,7 @@ pub fn stage(
             )?
             .l()?;
         if uri.is_null() {
-            return Err("APK kaydedilemedi".into());
+            return Err("Dosya kaydedilemedi".into());
         }
         let mode = env.new_string("w")?;
         let fd = env
@@ -74,13 +77,13 @@ pub fn stage(
             .l()?;
         let raw = env.call_method(&fd, "detachFd", "()I", &[])?.i()?;
         if raw < 0 {
-            return Err("APK açılamadı".into());
+            return Err("Dosya açılamadı".into());
         }
         use std::os::fd::FromRawFd;
         {
             // detachFd transfers ownership of the descriptor to us.
             let mut file = unsafe { std::fs::File::from_raw_fd(raw) };
-            file.write_all(&data)?;
+            file.write_all(data)?;
             file.sync_all()?;
         }
         env.call_method(&values, "clear", "()V", &[])?;
@@ -95,7 +98,7 @@ pub fn stage(
         let null = JObject::null();
         let n=env.call_method(&resolver,"update","(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",&[(&uri).into(),(&values).into(),(&null).into(),(&null).into()])?.i()?;
         if n != 1 {
-            return Err("APK kaydedilemedi".into());
+            return Err("Dosya kaydedilemedi".into());
         }
         let text = JString::from(
             env.call_method(&uri, "toString", "()Ljava/lang/String;", &[])?
@@ -104,7 +107,7 @@ pub fn stage(
         Ok(env.get_string(&text)?.into())
     })
 }
-pub fn open(app: &Platform, value: &str) -> Result<()> {
+pub fn open(app: &Platform, value: &str, mime: &str) -> Result<()> {
     with_env(app, |env, activity| {
         let action = env.new_string("android.intent.action.VIEW")?;
         let raw = env.new_string(value)?;
@@ -122,7 +125,7 @@ pub fn open(app: &Platform, value: &str) -> Result<()> {
             &[(&action).into(), (&uri).into()],
         )?;
         if value.starts_with("content:") {
-            let mime = env.new_string(MIME)?;
+            let mime = env.new_string(mime)?;
             env.call_method(
                 &intent,
                 "setDataAndType",

@@ -634,6 +634,74 @@ fn creates_account() {
         matches!(u, Update::Closed(e) if e.contains("alınmış")).then_some(())
     });
 }
+/// Sesli mesaj: şifreli ve şifresiz yükleme, bağlantı, indirme ve sunucudaki ad.
+#[test]
+fn sends_voice() {
+    let dir = tempfile::tempdir().unwrap();
+    let efe = secure("efe", &dir.path().join("efe"));
+    std::thread::sleep(Duration::from_secs(1)); // Cihaz listesi yayımlansın.
+    let ada = secure("ada", &dir.path().join("ada"));
+    let sound = Sound::new((0..9000u32).map(|n| (n * 7) as u8).collect::<Vec<_>>());
+    // Yükleme alanı girişten hemen sonra bulunur.
+    std::thread::sleep(Duration::from_secs(2));
+    let to = address("efe@localhost").unwrap();
+    for sealed in [false, true] {
+        ada.send(Cmd::Secure(to.to_string(), sealed));
+        ada.send(Cmd::Voice(to.clone(), sound.clone()));
+        let sent = ada.wait("gönderilen ses", |u| match u {
+            Update::Voice(url, Some(data)) => Some((url.clone(), data.clone())),
+            _ => None,
+        });
+        // Gönderen kendi kaydını aynı nesneyle tanır, yeniden indirmez.
+        assert!(std::sync::Arc::ptr_eq(&sent.1, &sound));
+        let url = efe.wait("gelen ses", |u| match u {
+            Update::Line(l) if !l.own && !l.link.is_empty() => Some(l.link.clone()),
+            _ => None,
+        });
+        assert_eq!(url, sent.0);
+        assert_eq!(photo::kind(&url), photo::Kind::Voice, "{url}");
+        assert_eq!(url.starts_with("aesgcm://"), sealed);
+        efe.send(Cmd::Fetch(url));
+        let got = efe.wait("inen ses", |u| match u {
+            Update::Voice(_, data) => Some(data.clone()),
+            _ => None,
+        });
+        assert_eq!(got.unwrap(), sound);
+    }
+}
+/// Dosya: adı, şifreli sohbette adın gizlenmesi, indirme ve sıradan bağlantı ayrımı.
+#[test]
+fn sends_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let efe = secure("efe", &dir.path().join("efe"));
+    std::thread::sleep(Duration::from_secs(1)); // Cihaz listesi yayımlansın.
+    let ada = secure("ada", &dir.path().join("ada"));
+    std::thread::sleep(Duration::from_secs(2)); // Yükleme alanı bulunsun.
+    let data = (0..3_000_000u32)
+        .map(|n| (n % 251) as u8)
+        .collect::<Vec<_>>();
+    let to = address("efe@localhost").unwrap();
+    for (sealed, name) in [(false, "Gezi planı.pdf"), (true, "dosya.pdf")] {
+        ada.send(Cmd::Secure(to.to_string(), sealed));
+        ada.send(Cmd::File(to.clone(), "Gezi planı.pdf".into(), data.clone()));
+        for user in [&ada, &efe] {
+            let url = user.wait("dosya", |u| match u {
+                Update::Line(l) if !l.link.is_empty() => Some(l.link.clone()),
+                _ => None,
+            });
+            assert_eq!(photo::kind(&url), photo::Kind::File);
+            assert_eq!(photo::name(&url), name);
+            assert_eq!(url.starts_with("aesgcm://"), sealed);
+            assert!(photo::download(&url).unwrap() == data);
+        }
+    }
+    ada.send(Cmd::Text(to, "https://example.org/rapor.pdf".into()));
+    let link = efe.wait("sıradan bağlantı", |u| match u {
+        Update::Line(l) => Some(l.link.clone()),
+        _ => None,
+    });
+    assert_eq!(link, "");
+}
 /// Gerçek sunuculara bağlanır ve yalnız kayıt formunu ister, hesap açmaz.
 #[test]
 #[ignore = "İnternet gerektirir"]

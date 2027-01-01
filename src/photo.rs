@@ -53,8 +53,136 @@ pub fn prepare(data: &[u8]) -> Result<(Vec<u8>, Pixels)> {
     JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&rgb)?;
     Ok((jpeg, pixels(rgb.into())))
 }
-/// İleti yalnızca bir görsel bağlantısıysa o bağlantıyı verir.
-pub fn link(text: &str) -> Option<String> {
+const PICTURES: [&str; 5] = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
+const SOUNDS: [&str; 8] = [
+    ".m4a", ".ogg", ".oga", ".opus", ".mp3", ".aac", ".wav", ".amr",
+];
+fn ends(link: &str, with: &[&str]) -> bool {
+    let path = link.split(['?', '#']).next().unwrap_or_default();
+    let path = path.to_ascii_lowercase();
+    with.iter().any(|end| path.ends_with(end))
+}
+/// Gönderilen ve alınan en büyük dosya.
+pub const LARGEST: usize = 100 << 20;
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Photo,
+    Voice,
+    File,
+}
+pub fn kind(link: &str) -> Kind {
+    if ends(link, &PICTURES) {
+        Kind::Photo
+    } else if ends(link, &SOUNDS) {
+        Kind::Voice
+    } else {
+        Kind::File
+    }
+}
+/// Sohbet listesinde ve bildirimde bağlantının yerine yazılan ad.
+pub fn label(link: &str) -> &'static str {
+    match kind(link) {
+        Kind::Photo => "Fotoğraf",
+        Kind::Voice => "Sesli mesaj",
+        Kind::File if opens(link).is_some_and(|m| m.starts_with("video/")) => "Video",
+        Kind::File => "Dosya",
+    }
+}
+/// Dokununca başka uygulamada açılabilecek türler. Program, betik ve web sayfası
+/// gibi çalışabilen dosyalar listede yoktur, yalnız kaydedilir.
+pub fn opens(name: &str) -> Option<&'static str> {
+    const TYPES: [(&str, &str); 24] = [
+        (".mp4", "video/mp4"),
+        (".m4v", "video/mp4"),
+        (".mov", "video/quicktime"),
+        (".webm", "video/webm"),
+        (".mkv", "video/x-matroska"),
+        (".3gp", "video/3gpp"),
+        (".avi", "video/x-msvideo"),
+        (".pdf", "application/pdf"),
+        (".txt", "text/plain"),
+        (".md", "text/plain"),
+        (".csv", "text/csv"),
+        (".epub", "application/epub+zip"),
+        (".zip", "application/zip"),
+        (".odt", "application/vnd.oasis.opendocument.text"),
+        (".ods", "application/vnd.oasis.opendocument.spreadsheet"),
+        (".odp", "application/vnd.oasis.opendocument.presentation"),
+        (
+            ".docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        (
+            ".xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        (
+            ".pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        (".heic", "image/heic"),
+        (".avif", "image/avif"),
+        (".bmp", "image/bmp"),
+        (".tiff", "image/tiff"),
+        (".flac", "audio/flac"),
+    ];
+    let found = TYPES.iter().find(|(end, _)| ends(name, &[end]));
+    found.map(|(_, mime)| *mime)
+}
+/// Karşıdan gelen adı güvenli bir dosya adına çevirir: klasör, gizli dosya ve yazı
+/// yönünü değiştirerek uzantıyı saklayan işaretler kalmaz.
+pub fn clean(name: &str) -> String {
+    let bad = |c: char| {
+        c.is_control()
+            || "/\\:*?\"<>|".contains(c)
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let name = name.chars().filter(|c| !bad(*c)).collect::<String>();
+    let name = name.trim().trim_matches('.').trim();
+    let (stem, end) = match name.rsplit_once('.') {
+        Some((stem, end)) if end.chars().count() <= 10 => (stem, format!(".{end}")),
+        _ => (name, String::new()),
+    };
+    let stem = stem.chars().take(80).collect::<String>();
+    if stem.is_empty() && end.is_empty() {
+        "dosya".into()
+    } else {
+        stem + &end
+    }
+}
+/// Bağlantının sonundaki dosya adı.
+pub fn name(link: &str) -> String {
+    let path = link.split(['?', '#']).next().unwrap_or_default();
+    let last = path.rsplit('/').next().unwrap_or_default().as_bytes();
+    let hex = |b: &u8| (*b as char).to_digit(16).map(|d| d as u8);
+    let (mut plain, mut at) = (vec![], 0);
+    while at < last.len() {
+        let pair = last
+            .get(at + 1)
+            .and_then(hex)
+            .zip(last.get(at + 2).and_then(hex));
+        if let (b'%', Some((a, b))) = (last[at], pair) {
+            plain.push(a << 4 | b);
+            at += 3;
+        } else {
+            plain.push(last[at]);
+            at += 1;
+        }
+    }
+    clean(&String::from_utf8_lossy(&plain))
+}
+/// Sunucuya verilecek ad. Şifreli dosyanın adı gizli kalır, yalnız uzantısı gider.
+pub fn upload_name(name: &str, sealed: bool) -> String {
+    let name = clean(name);
+    match name.rsplit_once('.') {
+        Some((_, end)) if sealed => format!("dosya.{end}"),
+        None if sealed => "dosya".into(),
+        _ => name,
+    }
+}
+/// İleti yalnızca bir dosya bağlantısıysa o bağlantıyı verir. Türü bilinmeyen açık
+/// bağlantı, gönderen uygulama dosya olduğunu belirttiyse (`file`) dosya sayılır.
+pub fn link(text: &str, file: bool) -> Option<String> {
     let text = text.trim();
     let secure = text.starts_with("https://")
         || text.starts_with(SEALED)
@@ -62,44 +190,37 @@ pub fn link(text: &str) -> Option<String> {
     if !secure || text.contains(char::is_whitespace) {
         return None;
     }
-    let path = text.split(['?', '#']).next()?.to_ascii_lowercase();
-    [".jpg", ".jpeg", ".png", ".webp", ".gif"]
-        .iter()
-        .any(|end| path.ends_with(end))
-        .then(|| text.to_owned())
+    (file || text.starts_with(SEALED) || kind(text) != Kind::File).then(|| text.to_owned())
 }
-fn agent() -> ureq::Agent {
+/// Süre, yavaş bağlantıda bile dosyanın boyutuna yeter.
+fn agent(size: usize) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .https_only(SECURE)
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_global(Some(Duration::from_secs(120 + size as u64 / 30_000)))
             .build(),
     )
-}
-/// Şifreli dosyanın türü sunucuya söylenmez.
-pub fn mime(sealed: bool) -> &'static str {
-    if sealed {
-        "application/octet-stream"
-    } else {
-        "image/jpeg"
-    }
 }
 /// Dosya anahtarı bağlantının `#` sonrasında, yalnız şifreli mesajın içinde taşınır.
 pub fn sealed_link(url: &str, secret: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     format!("{SEALED}{rest}#{secret}")
 }
-pub fn upload(slot: &SlotResult, jpeg: &[u8], sealed: bool) -> Result<()> {
-    let mut request = agent()
+pub fn upload(slot: &SlotResult, data: &[u8], mime: &str) -> Result<()> {
+    let mut request = agent(data.len())
         .put(&slot.put.url)
-        .header("Content-Type", mime(sealed));
+        .header("Content-Type", mime);
     for header in &slot.put.headers {
         request = request.header(header.name.as_str(), header.value.replace(['\r', '\n'], ""));
     }
-    request.send(jpeg)?;
+    request.send(data)?;
     Ok(())
 }
 pub fn fetch(url: &str) -> Result<Pixels> {
+    Ok(pixels(decode(&download(url)?)?))
+}
+pub fn download(url: &str) -> Result<Vec<u8>> {
     let sealed = url
         .strip_prefix(SEALED)
         .map(|rest| rest.split_once('#').ok_or("Dosya anahtarı yok"))
@@ -109,17 +230,23 @@ pub fn fetch(url: &str) -> Result<Pixels> {
         Some((rest, _)) => format!("{scheme}://{rest}"),
         None => url.to_owned(),
     };
-    let mut response = agent().get(&address).header("User-Agent", "Turna").call()?;
+    let limit = match kind(url) {
+        Kind::File => LARGEST + 1024,
+        _ => LIMIT as usize,
+    };
+    let mut response = agent(limit)
+        .get(&address)
+        .header("User-Agent", "Turna")
+        .call()?;
     let data = response
         .body_mut()
         .with_config()
-        .limit(LIMIT)
+        .limit(limit as u64)
         .read_to_vec()?;
-    let data = match sealed {
-        Some((_, secret)) => crate::omemo::open_file(&data, secret)?,
-        None => data,
-    };
-    Ok(pixels(decode(&data)?))
+    match sealed {
+        Some((_, secret)) => crate::omemo::open_file(&data, secret),
+        None => Ok(data),
+    }
 }
 
 #[cfg(test)]
@@ -127,10 +254,34 @@ mod tests {
     use super::*;
     #[test]
     fn links() {
-        assert!(link("https://a.org/x/Kuş.JPG?k=1").is_some());
-        assert!(link("bak https://a.org/x.jpg").is_none());
-        assert!(link("https://a.org/x.pdf").is_none());
-        assert!(link("file:///etc/x.jpg").is_none());
+        assert!(link("https://a.org/x/Kuş.JPG?k=1", false).is_some());
+        assert!(link("bak https://a.org/x.jpg", true).is_none());
+        assert!(link("https://a.org/x.pdf", false).is_none());
+        assert!(link("https://a.org/x.pdf", true).is_some());
+        assert!(link("aesgcm://a.org/x.pdf#00ff", false).is_some());
+        let voice = link("aesgcm://a.org/x/ses.m4a#00ff", false).unwrap();
+        assert_eq!(kind(&voice), Kind::Voice);
+        assert_eq!(kind("https://a.org/x.jpg#.m4a"), Kind::Photo);
+        assert_eq!(label("aesgcm://a.org/x/gezi.MP4#00"), "Video");
+        assert!(link("file:///etc/x.jpg", true).is_none());
+    }
+    #[test]
+    fn names() {
+        assert_eq!(
+            name("https://a.org/x/Gezi%20plan%C4%B1.pdf?k=1"),
+            "Gezi planı.pdf"
+        );
+        assert_eq!(name("https://a.org/x/..%2F..%2F.bashrc"), "bashrc");
+        assert_eq!(name("https://a.org/x/%"), "%");
+        assert_eq!(name("https://a.org/"), "dosya");
+        assert_eq!(clean("fatura\u{202e}fdp.exe"), "faturafdp.exe");
+        assert_eq!(clean(&format!("{}.pdf", "a".repeat(300))).len(), 84);
+        assert_eq!(upload_name("/gizli/Maaş.pdf", true), "dosya.pdf");
+        assert_eq!(upload_name("Maaş.pdf", false), "Maaş.pdf");
+        assert_eq!(opens("a.PDF"), Some("application/pdf"));
+        for bad in ["a.apk", "a.desktop", "a.sh", "a.html", "a.svg", "pdf"] {
+            assert_eq!(opens(bad), None);
+        }
     }
     #[test]
     fn prepares_without_metadata() {

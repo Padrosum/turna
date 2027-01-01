@@ -9,6 +9,7 @@ mod shared;
 #[cfg_attr(not(target_os = "android"), path = "desktop.rs")]
 mod system;
 mod update;
+mod voice;
 use net::{Cmd, Line, Update, address};
 use photo::Pixels;
 use shared::Signal;
@@ -16,7 +17,7 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
 slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
 
-/// Bellekte tutulan en çok fotoğraf. Eskisi yeniden istenince indirilir.
+/// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
 
 #[derive(Default)]
@@ -76,7 +77,7 @@ impl Chat {
                 } else if m.link.is_empty() {
                     m.text.lines().next().unwrap_or_default()
                 } else {
-                    "Fotoğraf"
+                    photo::label(&m.link)
                 };
                 format!("{who}{text}")
             })
@@ -164,11 +165,14 @@ impl Look {
         }
     }
 }
-/// Fotoğrafın durumu: iniyor, alınamadı veya hazır.
+/// Fotoğrafın veya sesin durumu: iniyor, alınamadı veya hazır.
 enum Shot {
     Loading,
     Failed,
     Ready(Pixels),
+    Sound(net::Sound),
+    /// İndirilenler'e kaydedildi, yeri.
+    Saved(String),
 }
 #[derive(Default)]
 struct State {
@@ -180,6 +184,7 @@ struct State {
     chats: Vec<Chat>,
     photos: Vec<(String, Shot)>,
     photo_for: String,
+    voice: voice::Voice,
     /// Sunucu mesaj geçmişini saklıyor.
     archive: bool,
     /// Kişi sohbetlerinin ilk yüklemeden eskisi de var.
@@ -269,6 +274,7 @@ impl State {
     }
     fn entry(&self, m: &Line, secure: bool) -> Entry {
         let shot = self.photos.iter().find(|(url, _)| *url == m.link);
+        let kind = (!m.link.is_empty()).then(|| photo::kind(&m.link));
         Entry {
             uid: m.uid,
             gone: m.gone,
@@ -290,17 +296,31 @@ impl State {
                 m.sender.as_str().into()
             },
             link: m.link.as_str().into(),
+            voice: kind == Some(photo::Kind::Voice),
+            file: match kind {
+                Some(photo::Kind::File) => photo::name(&m.link).into(),
+                _ => SharedString::default(),
+            },
             photo: match shot {
                 Some((_, Shot::Ready(pixels))) => Image::from_rgb8(pixels.clone()),
                 _ => Image::default(),
             },
             status: match shot {
-                None => "Fotoğrafı göster",
-                Some((_, Shot::Loading)) => "Yükleniyor…",
-                Some((_, Shot::Failed)) => "Alınamadı. Tekrar dene",
-                Some((_, Shot::Ready(_))) => "",
-            }
-            .into(),
+                None if kind == Some(photo::Kind::Voice) => "Sesli mesaj".into(),
+                None if kind == Some(photo::Kind::File) => "İndir".into(),
+                Some((_, Shot::Saved(_))) if photo::opens(&photo::name(&m.link)).is_some() => {
+                    "İndirildi · Aç".into()
+                }
+                Some((_, Shot::Saved(_))) => "İndirilenler klasöründe".into(),
+                None => "Fotoğrafı göster".into(),
+                Some((_, Shot::Loading)) => "Yükleniyor…".into(),
+                Some((_, Shot::Failed)) => "Alınamadı. Tekrar dene".into(),
+                Some((_, Shot::Ready(_))) => "".into(),
+                Some((_, Shot::Sound(data))) => match voice::length(data) {
+                    Some(ms) => voice::clock(ms).into(),
+                    None => "Sesli mesaj".into(),
+                },
+            },
         }
     }
     fn refresh(&mut self, w: &Turna) {
@@ -317,6 +337,7 @@ impl State {
                 let _ = out.try_send(Cmd::Read(c.id.clone()));
             }
         }
+        self.voice.show(w);
         w.set_linked(self.linked);
         w.set_people(model(self.chats.iter().map(Chat::peer).collect()));
         if let Some(c) = self.chats.iter().find(|c| c.id == active.as_str()) {
@@ -421,7 +442,10 @@ impl State {
         for c in &self.chats {
             system::clear(&c.id);
         }
+        self.voice.end();
+        let voice = std::mem::take(&mut self.voice);
         *self = Self {
+            voice,
             interacted: true,
             vault: std::mem::take(&mut self.vault),
             ..Self::default()
@@ -445,9 +469,61 @@ impl State {
     fn shot(&mut self, url: String, shot: Shot) {
         self.photos.retain(|(u, _)| *u != url);
         self.photos.push((url, shot));
-        if self.photos.len() > PHOTOS {
-            self.photos.remove(0);
+        // Kaydedilmiş dosyanın yalnız yeri tutulur, yer kaplamaz.
+        let heavy = |(_, shot): &&(String, Shot)| !matches!(shot, Shot::Saved(_));
+        if self.photos.iter().filter(heavy).count() > PHOTOS {
+            let first = self.photos.iter().position(|p| heavy(&p));
+            self.photos.remove(first.unwrap());
         }
+    }
+    fn sound(&self, url: &str) -> Option<net::Sound> {
+        self.photos.iter().find_map(|(u, shot)| match shot {
+            Shot::Sound(data) if u == url => Some(data.clone()),
+            _ => None,
+        })
+    }
+    fn fetch(&mut self, w: &Turna, url: &str) {
+        let mut shots = self.photos.iter();
+        let busy = shots.any(|(u, shot)| u == url && !matches!(shot, Shot::Failed));
+        if !busy && self.send(w, Cmd::Fetch(url.into())) {
+            self.shot(url.into(), Shot::Loading);
+            self.refresh(w);
+        }
+    }
+    /// Dosyayı İndirilenler'e kaydeder, kaydedilmişse açar.
+    fn save(&mut self, w: &Turna, url: &str, app: &update::Platform) {
+        let name = photo::name(url);
+        let shot = self.photos.iter().find(|(u, _)| u == url);
+        match shot.map(|(_, shot)| shot) {
+            Some(Shot::Loading) => return,
+            Some(Shot::Saved(place)) => {
+                if let Some(mime) = photo::opens(&name)
+                    && !system::open_file(app, place, mime)
+                {
+                    w.set_info("Bu dosyayı açacak bir uygulama bulunamadı.".into());
+                }
+                return;
+            }
+            _ => {}
+        }
+        w.set_info("".into());
+        self.shot(url.into(), Shot::Loading);
+        let (url, app) = (url.to_owned(), app.clone());
+        std::thread::spawn(move || {
+            let data = photo::download(&url).map_err(|e| eprintln!("Turna: dosya inmedi: {e}"));
+            let place = data.ok().and_then(|d| system::save(&app, &name, &d));
+            shared::signal(shared::Signal::Saved(url, place));
+        });
+        self.refresh(w);
+    }
+    /// Dosya gönderilebiliyorsa seçim için sohbeti hatırlar.
+    fn picks(&mut self, w: &Turna) -> bool {
+        if !self.linked {
+            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+            return false;
+        }
+        self.photo_for = w.get_active().into();
+        true
     }
     fn update(&mut self, w: &Turna, u: Update) {
         match u {
@@ -524,6 +600,11 @@ impl State {
             Update::Photo(url, pixels) => {
                 self.shot(url, pixels.map_or(Shot::Failed, Shot::Ready));
             }
+            Update::Voice(url, Some(sound)) => {
+                self.voice_ready(&url, &sound);
+                self.shot(url, Shot::Sound(sound));
+            }
+            Update::Voice(url, None) => self.shot(url, Shot::Failed),
             Update::Secure(id, on) => {
                 self.secure.insert(id, on);
             }
@@ -545,6 +626,9 @@ impl State {
                 line.unread = false;
                 if !note {
                     c.lines.remove(at);
+                }
+                if !link.is_empty() {
+                    self.voice.forget(&link);
                 }
                 self.photos
                     .retain(|(url, _)| link.is_empty() || *url != link);
@@ -700,6 +784,7 @@ pub fn run(platform: update::Platform) {
     let (store, storage_events, worker) = session::worker(platform.clone());
     let shutdown = store.clone();
     let _updates = update::setup(&w, platform.clone());
+    state.voice.app = Some(platform.clone());
     let state = Rc::new(RefCell::new(state));
     let callback = || {
         let weak = w.as_weak();
@@ -756,11 +841,7 @@ pub fn run(platform: update::Platform) {
     let ui = callback();
     let context = platform.clone();
     w.on_browse(move |url| {
-        #[cfg(target_os = "android")]
-        let opened = installer::open(&context, &url).is_ok();
-        #[cfg(not(target_os = "android"))]
-        let opened = system::browse(&context, &url);
-        if !opened {
+        if !system::browse(&context, &url) {
             ui().0
                 .set_info(format!("Tarayıcı açılamadı. Adres: {url}").into());
         }
@@ -849,17 +930,47 @@ pub fn run(platform: update::Platform) {
         }
     });
     let ui = callback();
+    let context = platform.clone();
     w.on_fetch(move |url| {
         let (w, s) = ui();
         let mut s = s.borrow_mut();
-        let busy = s
-            .photos
-            .iter()
-            .any(|(u, shot)| *u == url.as_str() && !matches!(shot, Shot::Failed));
-        if !busy && s.send(&w, Cmd::Fetch(url.to_string())) {
-            s.shot(url.into(), Shot::Loading);
-            s.refresh(&w);
+        if photo::kind(&url) == photo::Kind::File {
+            s.save(&w, &url, &context);
+        } else {
+            s.fetch(&w, &url);
         }
+    });
+    let ui = callback();
+    w.on_listen(move |url| {
+        let (w, s) = ui();
+        s.borrow_mut().listen(&w, &url);
+    });
+    let ui = callback();
+    w.on_record(move || {
+        let (w, s) = ui();
+        s.borrow_mut().record(&w);
+    });
+    let ui = callback();
+    w.on_record_stop(move || {
+        let (w, s) = ui();
+        s.borrow_mut().record_stop(&w);
+    });
+    let ui = callback();
+    w.on_record_send(move || {
+        let (w, s) = ui();
+        s.borrow_mut().record_send(&w);
+    });
+    let ui = callback();
+    w.on_record_drop(move || {
+        let (w, s) = ui();
+        let mut s = s.borrow_mut();
+        s.voice.drop_take();
+        s.voice.show(&w);
+    });
+    let ui = callback();
+    w.on_voice_tick(move || {
+        let (w, s) = ui();
+        s.borrow_mut().voice.show(&w);
     });
     let ui = callback();
     w.on_new_group(move || {
@@ -959,13 +1070,17 @@ pub fn run(platform: update::Platform) {
     let context = platform.clone();
     w.on_pick(move || {
         let (w, s) = ui();
-        let mut s = s.borrow_mut();
-        if !s.linked {
-            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
-            return;
+        if s.borrow_mut().picks(&w) {
+            system::pick(&context);
         }
-        s.photo_for = w.get_active().into();
-        system::pick(&context);
+    });
+    let ui = callback();
+    let context = platform.clone();
+    w.on_pick_file(move || {
+        let (w, s) = ui();
+        if s.borrow_mut().picks(&w) {
+            system::pick_file(&context);
+        }
     });
     #[cfg(target_os = "android")]
     {
@@ -1054,6 +1169,28 @@ pub fn run(platform: update::Platform) {
                     }
                 }
                 Signal::Photo(Err(message)) => w.set_info(message.into()),
+                Signal::Audio(audio) => s.audio(&w, audio),
+                Signal::File(Ok((name, data))) => {
+                    let to = address(&std::mem::take(&mut s.photo_for));
+                    if let Some(to) = to
+                        && s.send(&w, Cmd::File(to, name, data))
+                    {
+                        w.set_sending(true);
+                    }
+                }
+                Signal::File(Err(message)) => w.set_info(message.into()),
+                Signal::Saved(url, place) => {
+                    if place.is_none() {
+                        w.set_info(
+                            "Dosya indirilemedi. Bağlantını ve boş alanını kontrol et.".into(),
+                        );
+                    }
+                    // Oturum bu arada kapandıysa kayıt boşta kalmasın.
+                    if s.photos.iter().any(|(u, _)| *u == url) {
+                        s.shot(url, place.map_or(Shot::Failed, Shot::Saved));
+                        dirty = true;
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 Signal::Quit => {
                     let _ = slint::quit_event_loop();
@@ -1085,6 +1222,8 @@ pub fn run(platform: update::Platform) {
     #[cfg(target_os = "android")]
     {
         let mut state = state.borrow_mut();
+        state.voice.end();
+        state.voice.app = None;
         state.select(&w, "");
         let mut parked = PARKED.lock().unwrap();
         parked.ui = false;
@@ -1093,6 +1232,20 @@ pub fn run(platform: update::Platform) {
         }
     }
     result.unwrap();
+}
+/// Gönderilecek dosyayı boyut sınırıyla okur.
+fn read_file(name: String, file: Option<std::fs::File>) -> Result<(String, Vec<u8>), &'static str> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    let read = file.map(|f| f.take(photo::LARGEST as u64 + 1).read_to_end(&mut data));
+    match read {
+        Some(Ok(0)) => Err("Bu dosya boş."),
+        Some(Ok(size)) if size > photo::LARGEST => {
+            Err("Dosya çok büyük. En çok 100 MB gönderebilirsin.")
+        }
+        Some(Ok(_)) => Ok((name, data)),
+        _ => Err("Dosya okunamadı. Başka bir dosya dene."),
+    }
 }
 /// Yalnız birkaç emojiden oluşan mesaj büyük gösterilir.
 fn only_emoji(text: &str) -> bool {
@@ -1218,7 +1371,7 @@ fn preview(w: &Turna, s: &mut State) {
             chat: chat.into(),
             sender: sender.into(),
             text: text.into(),
-            link: photo::link(text).unwrap_or_default(),
+            link: photo::link(text, false).unwrap_or_default(),
             own,
             unread: !own,
             secure: !text.starts_with("Göl"),
@@ -1295,6 +1448,18 @@ fn preview(w: &Turna, s: &mut State) {
         s.secure.insert(room.into(), true);
         s.refresh(w);
         let theme = w.global::<Theme>();
+        if mode.contains("voice") {
+            let url = "https://example.org/ses.m4a";
+            s.update(w, line(ada, "", url, false));
+            s.update(w, line(ada, "", url, true));
+            let file = "aesgcm://example.org/gezi-video.mp4#00";
+            s.update(w, line(ada, "", file, false));
+            s.update(w, line(ada, "", file, true));
+            s.refresh(w);
+            w.set_recording(2);
+            w.set_record_for(ada.into());
+            w.set_record_text("0:07".into());
+        }
         if mode.contains("erase") {
             let chat = &mut s.chat(ada).lines;
             let uid = chat[1].uid;

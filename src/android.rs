@@ -1,5 +1,9 @@
 //! Java katmanı (MainActivity, LinkService) ile bağlantı.
-use crate::shared::{Signal, signal};
+use crate::{
+    net::Sound,
+    shared::{Signal, signal},
+    voice::Audio,
+};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
@@ -87,6 +91,20 @@ pub fn restricted(app: &Context) -> bool {
 pub fn pick(app: &Context) {
     log(call(app, "pick", "()V", &[]));
 }
+pub fn pick_file(app: &Context) {
+    log(call(app, "pickFile", "()V", &[]));
+}
+pub fn browse(app: &Context, url: &str) -> bool {
+    crate::installer::open(app, url, "").is_ok()
+}
+pub fn save(app: &Context, name: &str, data: &[u8]) -> Option<String> {
+    let mime = crate::photo::opens(name).unwrap_or("application/octet-stream");
+    let saved = crate::installer::save(app, name, mime, data);
+    saved.inspect_err(|e| eprintln!("Turna: {e}")).ok()
+}
+pub fn open_file(app: &Context, place: &str, mime: &str) -> bool {
+    crate::installer::open(app, place, mime).is_ok()
+}
 fn service() -> Option<Context> {
     SERVICE.lock().unwrap().clone()
 }
@@ -164,5 +182,61 @@ extern "system" fn Java_dev_padros_turna_MainActivity_photo(
         Err("Fotoğraf okunamadı. Başka bir görsel dene.")
     } else {
         Ok(data)
+    }));
+}
+/// Seçilen dosya. Tanıtıcı -1 ise açılamadı.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_MainActivity_file(
+    mut env: JNIEnv,
+    _: JClass,
+    name: JString,
+    fd: i32,
+) {
+    use std::os::fd::FromRawFd;
+    let name = env.get_string(&name).map(String::from).unwrap_or_default();
+    // detachFd tanıtıcının sahipliğini bize verir.
+    let file = (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) });
+    std::thread::spawn(move || signal(Signal::File(crate::read_file(name, file))));
+}
+pub fn record(app: &Context) {
+    log(call(app, "record", "()V", &[]));
+}
+pub fn record_stop(app: &Context, keep: bool) {
+    log(call(app, "recordStop", "(Z)V", &[JValue::Bool(keep as u8)]));
+}
+pub fn play(app: &Context, run: u32, data: Sound, from: i64) {
+    log(with_env(app, |env, activity| {
+        let data = env.byte_array_from_slice(&data)?;
+        let args = [
+            JValue::Int(run as i32),
+            (&data).into(),
+            JValue::Int(from as i32),
+        ];
+        env.call_method(activity, "play", "(I[BI)V", &args)?;
+        Ok(())
+    }));
+}
+pub fn play_stop(app: &Context) {
+    log(call(app, "playStop", "()V", &[]));
+}
+/// Türler `MainActivity` içindeki sabitlerle aynıdır.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_MainActivity_audio(
+    env: JNIEnv,
+    _: JClass,
+    kind: i32,
+    run: i32,
+    length: i32,
+    data: JByteArray,
+) {
+    let run = run as u32;
+    signal(Signal::Audio(match kind {
+        0 => Audio::Started,
+        1 => Audio::Taken(env.convert_byte_array(&data).unwrap_or_default()),
+        2 => Audio::Failed("Ses kaydedilemedi. Mikrofonu başka bir uygulama kullanıyor olabilir."),
+        3 => Audio::Failed("Sesli mesaj için telefon ayarlarından Turna'ya mikrofon izni ver."),
+        4 => Audio::Playing(run, length.max(0) as i64),
+        5 => Audio::Ended(run, Ok(())),
+        _ => Audio::Ended(run, Err("Ses çalınamadı.")),
     }));
 }

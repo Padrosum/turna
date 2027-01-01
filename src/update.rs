@@ -150,7 +150,7 @@ pub fn setup(w: &Turna, platform: Platform) -> slint::Timer {
         }
         #[cfg(target_os = "android")]
         if !w.get_apk().is_empty() {
-            if crate::installer::open(&platform, &w.get_apk()).is_err() {
+            if crate::installer::open(&platform, &w.get_apk(), crate::installer::MIME).is_err() {
                 w.set_release_text("Kurulum açılmadı · Tekrar dene".into());
             }
             return;

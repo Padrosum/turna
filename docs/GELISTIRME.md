@@ -33,7 +33,10 @@ Android grafik kitaplığının gerektirdiği C++ işlevleri için NDK r30 kulla
 - Emoji yazı tipleri `color_emoji` içinde seçilir. Android’de adı “emoji” geçen bütün sistem yazı tipleri kullanılır, çünkü bayraklar ayrı dosyadadır ve ad üreticiye göre değişir.
 - Renkler ve yazı boyutu `app.slint` içindeki `Theme` üzerinden okunur. Bileşene sabit renk yazma. Seçimler `look.json` dosyasındadır.
 - `src/shared.rs` arayüzü uyandırır ve kullanıcının hangi sohbete baktığını bilir. Yoklama zamanlayıcısı yoktur, boştayken işlemci kullanılmaz.
-- `src/desktop.rs` ve `src/android.rs` aynı işlevlerin iki sürümüdür (bildirim, fotoğraf seçimi).
+- `src/desktop.rs` ve `src/android.rs` aynı işlevlerin iki sürümüdür (bildirim, fotoğraf ve dosya seçimi, kaydetme, ses).
+- Bağlantının türünü `photo::kind` uzantısından belirler. Uzantısı tanınmayan açık bağlantı, yalnız gönderen onu dosya (XEP-0066) olarak işaretlediyse dosya sayılır. Açılabilen türler `photo::opens` listesindedir, çalışabilen dosya eklenmez.
+- Sesli mesajın kayıt ve çalma durumu `src/voice.rs` içindedir. Yükleme fotoğrafla aynı yoldan gider (`net.rs`, `Media`). Android’de `MediaRecorder` ve `MediaPlayer`, Linux’ta `ffmpeg` ve `ffplay` çalışır. Linux’ta çözücü dosya başlığından seçilir, çalma listeleri reddedilir.
+- Linux ses denemesi gerçek mikrofonu açmadan boş bir aygıtla yapılır: `pactl load-module module-null-sink sink_name=turna_test`, ardından `PULSE_SOURCE=turna_test.monitor PULSE_SINK=turna_test cargo test --lib records_and_plays -- --ignored`. Bitince modülü `pactl unload-module` ile kaldır.
 - Android'de bağlantı `LinkService` ön plan servisiyle yaşar. Ekran kapanınca durum `PARKED` içinde bekler. Süreç ölürse servis kayıtlı hesapla arayüzsüz yeniden bağlanır.
 
 ## Sürüm hazırlama

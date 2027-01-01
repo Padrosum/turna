@@ -63,9 +63,15 @@ const SITE: &str = "https://github.com/Padrosum/turna";
 const MISSED: &str = "missed";
 type Time = chrono::DateTime<chrono::Local>;
 
+/// Kodlanmış ses dosyası.
+pub type Sound = std::sync::Arc<Vec<u8>>;
+
 pub enum Cmd {
     Text(BareJid, String),
     Photo(BareJid, Vec<u8>),
+    Voice(BareJid, Sound),
+    /// Olduğu gibi gönderilecek dosya ve adı.
+    File(BareJid, String, Vec<u8>),
     Fetch(String),
     /// Tam grup adresi veya kendi sunucumuzda açılacak kısa ad.
     Join(String),
@@ -131,6 +137,7 @@ pub enum Update {
     /// Eski mesaj isteği bitti, daha fazlası var mı.
     Older(String, bool),
     Photo(String, Option<Pixels>),
+    Voice(String, Option<Sound>),
     Sent,
     Failed(String),
     /// Sohbetin uçtan uca şifrelemesi açıldı veya kapandı.
@@ -359,10 +366,39 @@ async fn register(
     }
 }
 
+/// Gönderilen dosyanın bu cihazda gösterilecek hâli.
+enum Media {
+    Photo(Pixels),
+    Voice(Sound),
+    File(String),
+}
+impl Media {
+    fn name(&self) -> &'static str {
+        match self {
+            Media::Photo(_) => "Fotoğraf",
+            Media::Voice(_) => "Sesli mesaj",
+            Media::File(_) => "Dosya",
+        }
+    }
+    fn mime(&self, sealed: bool) -> &'static str {
+        match self {
+            // Şifreli dosyanın türü sunucuya söylenmez.
+            _ if sealed => "application/octet-stream",
+            Media::Photo(_) => "image/jpeg",
+            Media::Voice(_) => "audio/mp4",
+            Media::File(name) => photo::opens(name).unwrap_or("application/octet-stream"),
+        }
+    }
+}
+enum File {
+    Photo(Vec<u8>),
+    Voice(Sound),
+    Any(String, Vec<u8>),
+}
 struct Job {
     to: BareJid,
-    jpeg: Vec<u8>,
-    pixels: Pixels,
+    data: Vec<u8>,
+    media: Media,
     /// Şifreli dosyanın bağlantıya eklenecek anahtarı.
     secret: Option<String>,
 }
@@ -370,8 +406,8 @@ struct Job {
 struct Out {
     to: BareJid,
     text: String,
-    photo: Option<Vec<u8>>,
-    /// Yüklenmiş fotoğrafın bağlantısı, dosya şifreliyse `true`.
+    file: Option<File>,
+    /// Yüklenmiş dosyanın bağlantısı, dosya şifreliyse `true`.
     link: Option<bool>,
 }
 enum Plan {
@@ -424,8 +460,8 @@ enum Ask {
 }
 enum Inner {
     Reply(Ask, Option<Element>),
-    Ready(BareJid, Option<(Vec<u8>, Pixels)>, bool),
-    Uploaded(BareJid, Pixels, Option<String>, bool),
+    Ready(BareJid, Option<(Vec<u8>, Media)>, bool),
+    Uploaded(BareJid, Media, Option<String>, bool),
     JoinCheck(BareJid),
     Late,
 }
@@ -496,6 +532,8 @@ struct Arrival {
     secret: String,
     sender: String,
     text: String,
+    /// Gönderen, metnin bir dosya bağlantısı olduğunu belirtti.
+    file: bool,
     own: bool,
     secure: bool,
     archive: String,
@@ -835,32 +873,34 @@ impl Session {
         let query = DiscoInfoQuery { node: None };
         self.ask(Some(to), IqRequest::Get(query.into()), ask).await;
     }
+    async fn file(&mut self, to: BareJid, file: File) {
+        if self.upload.is_none() {
+            self.emit.emit(Update::Sent);
+            self.emit.failed("Sunucun dosya göndermeyi desteklemiyor.");
+            return;
+        }
+        self.outbox.push_back(Out {
+            to,
+            text: String::new(),
+            file: Some(file),
+            link: None,
+        });
+        self.pump().await;
+    }
     async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Text(to, text) => {
                 self.outbox.push_back(Out {
                     to,
                     text,
-                    photo: None,
+                    file: None,
                     link: None,
                 });
                 self.pump().await;
             }
-            Cmd::Photo(to, data) => {
-                if self.upload.is_none() {
-                    self.emit.emit(Update::Sent);
-                    self.emit
-                        .failed("Sunucun fotoğraf göndermeyi desteklemiyor.");
-                    return;
-                }
-                self.outbox.push_back(Out {
-                    to,
-                    text: String::new(),
-                    photo: Some(data),
-                    link: None,
-                });
-                self.pump().await;
-            }
+            Cmd::Photo(to, data) => self.file(to, File::Photo(data)).await,
+            Cmd::Voice(to, data) => self.file(to, File::Voice(data)).await,
+            Cmd::File(to, name, data) => self.file(to, File::Any(name, data)).await,
             Cmd::Create(name, guests, secure) => {
                 // Rastgele ek, aynı adlı yabancı bir gruba girmeyi önler.
                 let id = format!("{}-{}", slug(&name), &random()[..6]);
@@ -908,8 +948,13 @@ impl Session {
             Cmd::Fetch(url) => {
                 let emit = self.emit.clone();
                 tokio::task::spawn_blocking(move || {
-                    let pixels = photo::fetch(&url).ok();
-                    emit.emit(Update::Photo(url, pixels));
+                    emit.emit(if photo::kind(&url) == photo::Kind::Voice {
+                        let sound = photo::download(&url).ok().map(Sound::new);
+                        Update::Voice(url, sound)
+                    } else {
+                        let pixels = photo::fetch(&url).ok();
+                        Update::Photo(url, pixels)
+                    });
                 });
             }
             Cmd::Join(target) => {
@@ -1047,7 +1092,7 @@ impl Session {
                 Plan::Refuse(why) => self.unsent(out, &why),
                 Plan::Plain if out.link == Some(true) => self.unsent(
                     out,
-                    "Şifreleme kapatıldığı için fotoğraf gönderilmedi. Yeniden seç.",
+                    "Şifreleme kapatıldığı için dosya gönderilmedi. Yeniden dene.",
                 ),
                 Plan::Plain => self.dispatch(out, None).await,
                 Plan::Secure(devices) => self.dispatch(out, Some(devices)).await,
@@ -1055,7 +1100,7 @@ impl Session {
         }
     }
     fn unsent(&self, out: Out, why: &str) {
-        if out.photo.is_some() {
+        if out.file.is_some() {
             self.emit.emit(Update::Sent);
         } else if out.link.is_none() {
             self.emit.emit(Update::Unsent(out.to.to_string(), out.text));
@@ -1204,11 +1249,18 @@ impl Session {
         Plan::Secure(usable)
     }
     async fn dispatch(&mut self, out: Out, devices: Option<Vec<(String, u32)>>) {
-        if let Some(data) = out.photo {
+        if let Some(file) = out.file {
             let inner = self.inner.clone();
             let (to, secure) = (out.to, devices.is_some());
             tokio::task::spawn_blocking(move || {
-                let _ = inner.send(Inner::Ready(to, photo::prepare(&data).ok(), secure));
+                let ready = match file {
+                    File::Photo(data) => photo::prepare(&data)
+                        .ok()
+                        .map(|(jpeg, pixels)| (jpeg, Media::Photo(pixels))),
+                    File::Voice(data) => Some((data.to_vec(), Media::Voice(data))),
+                    File::Any(name, data) => Some((data, Media::File(name))),
+                };
+                let _ = inner.send(Inner::Ready(to, ready, secure));
             });
             return;
         }
@@ -1259,6 +1311,7 @@ impl Session {
                 secret,
                 sender: String::new(),
                 text: out.text,
+                file: out.link.is_some(),
                 own: true,
                 secure,
                 archive: String::new(),
@@ -1609,60 +1662,75 @@ impl Session {
                 self.emit
                     .failed("Bu görsel açılamadı. JPEG, PNG veya WebP dene.");
             }
-            Inner::Ready(to, Some((mut jpeg, pixels)), secure) => {
+            Inner::Ready(to, Some((mut data, media)), secure) => {
                 let Some((service, max)) = self.upload.clone() else {
                     self.emit.emit(Update::Sent);
                     return;
                 };
                 let mut secret = None;
                 if secure {
-                    let Ok((sealed, key)) = omemo::seal_file(&jpeg) else {
+                    let Ok((sealed, key)) = omemo::seal_file(&data) else {
                         self.emit.emit(Update::Sent);
-                        self.emit.failed("Fotoğraf şifrelenemedi, gönderilmedi.");
+                        self.emit
+                            .failed(format!("{} şifrelenemedi, gönderilmedi.", media.name()));
                         return;
                     };
-                    (jpeg, secret) = (sealed, Some(key));
+                    (data, secret) = (sealed, Some(key));
                 }
-                if jpeg.len() as u64 > max {
+                if data.len() as u64 > max {
                     self.emit.emit(Update::Sent);
                     self.emit
-                        .failed("Fotoğraf sunucunun boyut sınırını aşıyor.");
+                        .failed(format!("{} sunucunun boyut sınırını aşıyor.", media.name()));
                     return;
                 }
                 let request = SlotRequest {
                     // Özgün dosya adı kişisel bilgi taşıyabilir.
-                    filename: "turna.jpg".into(),
-                    size: jpeg.len() as u64,
-                    content_type: Some(photo::mime(secure).into()),
+                    filename: match &media {
+                        Media::Photo(_) => "turna.jpg".into(),
+                        Media::Voice(_) => "turna.m4a".into(),
+                        Media::File(name) => photo::upload_name(name, secure),
+                    },
+                    size: data.len() as u64,
+                    content_type: Some(media.mime(secure).into()),
                 };
                 self.ask(
                     Some(service),
                     IqRequest::Get(request.into()),
                     Ask::Slot(Job {
                         to,
-                        jpeg,
-                        pixels,
+                        data,
+                        media,
                         secret,
                     }),
                 )
                 .await;
             }
-            Inner::Uploaded(to, pixels, url, secure) => {
-                self.emit.emit(Update::Sent);
-                match url {
-                    Some(url) => {
-                        self.emit.emit(Update::Photo(url.clone(), Some(pixels)));
-                        self.outbox.push_back(Out {
-                            to,
-                            text: url,
-                            photo: None,
-                            link: Some(secure),
-                        });
-                        self.pump().await;
+            Inner::Uploaded(to, media, url, secure) => match url {
+                Some(url) => {
+                    match media {
+                        Media::Photo(pixels) => {
+                            self.emit.emit(Update::Photo(url.clone(), Some(pixels)))
+                        }
+                        Media::Voice(sound) => {
+                            self.emit.emit(Update::Voice(url.clone(), Some(sound)))
+                        }
+                        Media::File(_) => {}
                     }
-                    None => self.emit.failed("Fotoğraf yüklenemedi. Tekrar dene."),
+                    self.emit.emit(Update::Sent);
+                    self.outbox.push_back(Out {
+                        to,
+                        text: url,
+                        file: None,
+                        link: Some(secure),
+                    });
+                    self.pump().await;
                 }
-            }
+                None => {
+                    self.emit.emit(Update::Sent);
+                    self.emit
+                        .failed(format!("{} yüklenemedi. Tekrar dene.", media.name()));
+                }
+            },
             Inner::Late => {
                 for (chat, (count, text, group)) in std::mem::take(&mut self.late) {
                     let text = if count > 1 {
@@ -1780,14 +1848,15 @@ impl Session {
                 let inner = self.inner.clone();
                 tokio::task::spawn_blocking(move || {
                     let url = slot.and_then(|slot| {
-                        photo::upload(&slot, &job.jpeg, job.secret.is_some()).ok()?;
+                        photo::upload(&slot, &job.data, job.media.mime(job.secret.is_some()))
+                            .ok()?;
                         Some(match &job.secret {
                             Some(secret) => photo::sealed_link(&slot.get.url, secret),
                             None => slot.get.url,
                         })
                     });
                     let secure = job.secret.is_some();
-                    let _ = inner.send(Inner::Uploaded(job.to, job.pixels, url, secure));
+                    let _ = inner.send(Inner::Uploaded(job.to, job.media, url, secure));
                 });
             }
             Ask::Configure(room) => {
@@ -2150,12 +2219,12 @@ impl Session {
             }
         }
         if !known && !hidden {
-            let link = photo::link(&a.text).unwrap_or_default();
+            let link = photo::link(&a.text, a.file).unwrap_or_default();
             if a.fresh && !a.own && !read && !gone {
                 let text = if link.is_empty() {
                     &a.text
                 } else {
-                    "Fotoğraf"
+                    photo::label(&link)
                 };
                 let group = !a.sender.is_empty();
                 let text = if group {
@@ -2592,6 +2661,11 @@ impl Session {
             None if sealed.is_some() => String::new(),
             None => return,
         };
+        let oob = msg
+            .payloads
+            .iter()
+            .find_map(|p| Oob::try_from(p.clone()).ok());
+        let file = oob.is_some_and(|o| o.url.trim() == text.trim());
         // Arşiv sayfaları sondan başa gelir. Şifreliler sıraya dizilmeden çözülmez.
         let hold = !self.ready || stored.as_ref().is_some_and(|s| !s.fresh);
         let old = stored.is_some() || delay.is_some();
@@ -2619,6 +2693,7 @@ impl Session {
             secret: sealed.as_ref().map(omemo::message_id).unwrap_or_default(),
             sender,
             text,
+            file,
             own,
             secure: false,
             archive,

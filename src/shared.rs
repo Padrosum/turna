@@ -13,6 +13,11 @@ pub enum Signal {
     Open(String),
     /// Seçilen görsel. Hata metni kullanıcıya gösterilir.
     Photo(Result<Vec<u8>, &'static str>),
+    /// Seçilen dosyanın adı ve içeriği.
+    File(Result<(String, Vec<u8>), &'static str>),
+    /// İndirilen dosyanın bağlantısı ve kaydedildiği yer.
+    Saved(String, Option<String>),
+    Audio(crate::voice::Audio),
     #[cfg(target_os = "linux")]
     Quit,
 }
