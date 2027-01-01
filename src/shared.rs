@@ -17,6 +17,8 @@ pub enum Signal {
     File(Result<(String, Vec<u8>), &'static str>),
     /// İndirilen dosyanın bağlantısı ve kaydedildiği yer.
     Saved(String, Option<String>),
+    /// Yedeğin İndirilenler'deki adı, kaydedilemediyse boş.
+    BackupSaved(Option<String>),
     Audio(crate::voice::Audio),
     #[cfg(target_os = "linux")]
     Quit,

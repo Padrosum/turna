@@ -217,8 +217,8 @@ pub fn upload(slot: &SlotResult, data: &[u8], mime: &str) -> Result<()> {
     request.send(data)?;
     Ok(())
 }
-pub fn fetch(url: &str) -> Result<Pixels> {
-    Ok(pixels(decode(&download(url)?)?))
+pub fn view(data: &[u8]) -> Result<Pixels> {
+    Ok(pixels(decode(data)?))
 }
 pub fn download(url: &str) -> Result<Vec<u8>> {
     let sealed = url

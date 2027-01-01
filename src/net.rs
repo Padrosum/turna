@@ -2,12 +2,17 @@ use crate::{
     omemo::{self, Opened, Trust, Vault},
     photo::{self, Pixels},
     shared,
+    store::{Shelf, Store},
 };
 use futures::{SinkExt, StreamExt};
 use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
 mod about;
+mod past;
+mod people;
 use about::{About, Act, Change};
+use past::Meta;
+pub use past::{Hit, fold};
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
@@ -100,6 +105,23 @@ pub enum Cmd {
     /// Sohbetteki cihaz anahtarlarını göster.
     Keys(String),
     Trust(String, Option<Trust>),
+    /// Kişiyi verilen adla ekle veya adını değiştir.
+    Person(BareJid, String),
+    Unlist(BareJid),
+    /// Eklenme isteğini kabul et veya geri çevir.
+    Answer(BareJid, bool),
+    /// Saklanan mesajlarda ara.
+    Find(String),
+    /// Arama sonucundaki mesaja kadar geçmişi aç.
+    Until(String, i32),
+    /// Cihazda duran fotoğrafları göster, indirme.
+    Cached(Vec<String>),
+    /// Sohbetin geçmişini bu cihazdan sil.
+    Clear(String),
+    /// Mesajların saklanacağı gün, 0 süresiz.
+    Keep(u32),
+    Backup(String),
+    Restore(Vec<u8>, String),
     /// Çıkış: bu cihazın anahtarlarını sunucudan ve diskten sil. Kanal, iş bitene
     /// kadar oturumu açık tutar.
     Forget(#[allow(dead_code)] tokio::sync::oneshot::Sender<()>),
@@ -139,7 +161,27 @@ pub struct Line {
 pub enum Update {
     Online,
     Link(bool),
-    Contact(String, String),
+    /// Saklanan geçmiş hazır, bağlantı henüz yok.
+    Opened,
+    /// Kişi, adı ve isteğimizin onayını bekliyor mu.
+    Contact(String, String, bool),
+    /// Kişi listeden çıktı.
+    Unlisted(String),
+    /// Kişi bizi eklemek istiyor, `false` ise istek kapandı.
+    Asked(String, bool),
+    /// 0 çevrimdışı, 1 meşgul, 2 uzakta, 3 çevrimiçi.
+    Presence(String, u8),
+    /// Sohbetin saklanan mesajları ve daha eskisi var mı.
+    Past(String, Vec<Line>, Option<bool>),
+    Found(String, Vec<Hit>),
+    Cleared(String),
+    /// Bu andan eski mesajlar silindi.
+    Pruned(i64),
+    Keeping(u32),
+    Backup(Option<Vec<u8>>),
+    /// Yedek geldi, ekrandaki mesajlar yeniden verilecek.
+    Reset,
+    Restored(Result<usize, String>),
     /// Grup adresi, adı ve bilinen üye sayısı.
     Group(String, Option<String>, Option<usize>),
     /// Grup adresi, katılım durumu, ekranda açılsın mı.
@@ -195,15 +237,20 @@ pub fn address(s: &str) -> Option<BareJid> {
         .ok()
         .filter(|j| j.node().is_some())
 }
-/// `patient`, kayıtlı hesapla arka planda açılırken ağ gelene kadar bekler.
-#[allow(clippy::too_many_arguments)]
+/// Oturumun nasıl açılacağı.
+pub struct Start {
+    pub jid: BareJid,
+    pub password: String,
+    pub server: String,
+    /// Arka planda açılıyor, ağ gelene kadar bekler.
+    pub patient: bool,
+    /// Bu cihazda kayıtlı hesap. Geçmişi bağlantıdan önce gösterilir.
+    pub saved: bool,
+    pub create: bool,
+    pub vault: Option<(std::path::PathBuf, [u8; 32])>,
+}
 pub fn launch(
-    jid: BareJid,
-    password: String,
-    server: String,
-    patient: bool,
-    create: bool,
-    vault: Option<(std::path::PathBuf, [u8; 32])>,
+    start: Start,
     mut rx: mpsc::Receiver<Cmd>,
     tx: std::sync::mpsc::Sender<Update>,
     stop: tokio::sync::oneshot::Receiver<()>,
@@ -218,11 +265,11 @@ pub fn launch(
             tokio::select! {
                 _ = stop => {},
                 result = async {
-                    if create {
-                        let connector = Connector { server: server.clone(), emit: emit.clone() };
-                        register(&connector, &jid, &password).await?;
+                    if start.create {
+                        let connector = Connector { server: start.server.clone(), emit: emit.clone() };
+                        register(&connector, &start.jid, &start.password).await?;
                     }
-                    run(jid, password, server, patient, vault, &mut rx, emit.clone()).await
+                    run(start, &mut rx, emit.clone()).await
                 } => {
                     if let Err(e) = result {
                         emit.emit(Update::Closed(e.into()));
@@ -426,6 +473,8 @@ struct Job {
     media: Media,
     /// Şifreli dosyanın bağlantıya eklenecek anahtarı.
     secret: Option<String>,
+    /// Bu cihazda saklanacak şifresiz hâli. Dosya ve videoda boştur.
+    copy: Vec<u8>,
 }
 /// Anahtarlar hazır olana kadar bekleyen gönderim.
 struct Out {
@@ -461,12 +510,16 @@ struct Setup {
 }
 /// Arşivin hangi bölümü isteniyor. Sayı, kalan sayfa hakkı.
 enum Page {
-    Latest(String, u8),
-    Missed(String, u8),
+    Latest(String, u16),
+    Missed(String, u16),
     Older(BareJid, String),
+    /// Geri yüklenen yedekle bugün arasındaki boşluk. Yeni mesaj sayılmaz.
+    Fill(String, u16),
 }
 enum Ask {
     Roster,
+    /// Kişi listesindeki değişikliğin yanıtı.
+    Person(String),
     Marks,
     History(Option<BareJid>, Page),
     Ignore,
@@ -490,6 +543,8 @@ enum Inner {
     Uploaded(BareJid, Media, Option<String>, bool),
     JoinCheck(BareJid),
     Late,
+    /// Çözülmüş yedek.
+    Restored(Result<Vec<u8>, &'static str>),
 }
 struct Room {
     nick: String,
@@ -515,9 +570,12 @@ struct Room {
     private: Option<bool>,
     setup: Option<Setup>,
 }
+type Reacted = ((bool, String), i64, Vec<String>);
 /// Aynı mesaj canlı, diğer cihazdan ve arşivden gelebilir. Bir kez gösterilir.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Seen {
+    #[serde(skip)]
     uid: i32,
     gone: bool,
     own: bool,
@@ -532,12 +590,23 @@ struct Seen {
     text: String,
     at: i64,
     old: bool,
-    /// Ekranda görünen son metin.
-    now: String,
+    /// Ekranda görünen son metin ve dosya bağlantısı.
+    body: String,
+    link: String,
+    quote: Option<(String, String)>,
+    /// Geldiğinde kullanıcıya yeniydi.
+    unread: bool,
+    /// Şifresi bu cihazda çözülemedi, metni yalnız bir açıklama.
+    locked: bool,
+    /// Hedefi bilinmeyen düzenleme, mesaj olarak gösterildi.
+    patched: bool,
+    /// Yalnız bu cihazdan silindi.
+    #[serde(skip)]
+    hidden: bool,
     /// Son düzenlemenin zamanı.
     edited: i64,
     /// Kimden (biz mi, adı), ne zaman, hangi tepkiler.
-    reactions: Vec<((bool, String), i64, Vec<String>)>,
+    reactions: Vec<Reacted>,
     tick: u8,
     /// Gönderen okundu bilgisi istedi.
     markable: bool,
@@ -573,6 +642,7 @@ struct Arrival {
     file: bool,
     own: bool,
     secure: bool,
+    locked: bool,
     archive: String,
     id: String,
     at: Time,
@@ -642,22 +712,43 @@ struct Session {
     panel: String,
     /// Cihaz listemizi bu kadar kez düzelttik.
     listed: u8,
+    store: Option<Store>,
+    shelf: Option<Shelf>,
+    metas: HashMap<String, Meta>,
+    /// Diske yazılmayı bekleyen mesajlar ve sohbet bilgileri.
+    dirty: HashSet<(String, i32)>,
+    fresh: HashSet<String>,
+    unsaved: bool,
+    /// Arşivlerde diske yazılmış en son yer.
+    saved: HashMap<String, (i64, String)>,
+    /// Kaçanları hâlâ alınan arşivler ve kaldığımız zaman.
+    catching: HashMap<String, i64>,
+    /// Sohbet başına ekrandaki en eski mesaj.
+    edge: HashMap<String, (i64, i32)>,
+    /// Saklama süresinden eski mesajı atlanan sohbetler.
+    floored: HashSet<String>,
+    /// Kasadan silinecek metinler, birlikte yazılır.
+    trash: Vec<String>,
+    /// Mesajların saklandığı gün, 0 süresiz.
+    days: u32,
+    pruned: Instant,
+    /// Kişilerin açık uygulamaları ve durumları.
+    online: HashMap<String, HashMap<String, u8>>,
+    /// Bağlantıyı bekleyen komutlar.
+    stash: Vec<Cmd>,
 }
 
 async fn run(
-    me: BareJid,
-    password: String,
-    server: String,
-    patient: bool,
-    vault: Option<(std::path::PathBuf, [u8; 32])>,
+    start: Start,
     rx: &mut mpsc::Receiver<Cmd>,
     emit: Emitter,
 ) -> Result<(), &'static str> {
-    let mut client = Client::new_with_connector(
+    let me = start.jid;
+    let client = Client::new_with_connector(
         me.clone(),
-        password,
+        start.password,
         Connector {
-            server,
+            server: start.server,
             emit: emit.clone(),
         },
         Timeouts {
@@ -665,22 +756,6 @@ async fn run(
             response_timeout: Duration::from_secs(30),
         },
     );
-    let first = async {
-        loop {
-            match client.next().await {
-                Some(Event::Online { .. }) => break Ok(()),
-                Some(Event::Stanza(_)) => continue,
-                _ => break Err("Bağlanılamadı. Hesabını ve sunucu adresini kontrol et."),
-            }
-        }
-    };
-    if patient {
-        first.await?;
-    } else {
-        timeout(Duration::from_secs(25), first)
-            .await
-            .map_err(|_| "Bağlanılamadı. Hesabını, parolanı ve sunucu adresini kontrol et.")??;
-    }
     let (inner, mut results) = mpsc::unbounded_channel();
     let mut s = Session {
         client,
@@ -715,43 +790,82 @@ async fn run(
         told_read: HashMap::new(),
         panel: String::new(),
         listed: 0,
+        store: None,
+        shelf: None,
+        metas: HashMap::new(),
+        dirty: HashSet::new(),
+        fresh: HashSet::new(),
+        unsaved: false,
+        saved: HashMap::new(),
+        catching: HashMap::new(),
+        edge: HashMap::new(),
+        floored: HashSet::new(),
+        trash: vec![],
+        days: 0,
+        pruned: Instant::now(),
+        online: HashMap::new(),
+        stash: vec![],
     };
-    s.emit.emit(Update::Online);
-    if let Some((dir, key)) = vault {
-        match Vault::open(&dir, &s.me.to_string(), &key) {
-            Ok(vault) => {
-                for (chat, on) in vault.modes() {
-                    s.emit.emit(Update::Secure(chat, on));
-                }
-                s.vault = Some(vault);
-            }
-            Err(e) => {
-                eprintln!("Turna: şifreleme kasası: {e}");
-                s.emit
-                    .failed("Şifreleme anahtarları açılamadı. Mesajların şifrelenmez.");
-            }
-        }
+    let mut vault = start.vault;
+    let mut patient = start.patient;
+    if start.saved
+        && let Some((dir, key)) = vault.take()
+        && s.unlock_vault(&dir, &key)
+    {
+        s.emit.emit(Update::Opened);
+        patient = true;
     }
-    s.begin().await;
+    let mut up = false;
+    let limit = tokio::time::sleep(Duration::from_secs(25));
+    tokio::pin!(limit);
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Forget(_guard)) => {
-                    s.forget().await;
+                    s.forget(up).await;
                     return Ok(());
                 }
-                Some(cmd) => s.command(cmd).await,
+                Some(cmd) if up => s.command(cmd).await,
+                Some(cmd) => s.offline(cmd),
                 None => return Ok(()),
             },
             Some(result) = results.recv() => s.result(result).await,
+            _ = &mut limit, if !up && !patient => {
+                return Err("Bağlanılamadı. Hesabını, parolanı ve sunucu adresini kontrol et.");
+            }
             event = s.client.next() => match event {
-                Some(Event::Online { resumed: true, .. }) => s.emit.emit(Update::Link(true)),
-                Some(Event::Online { .. }) => s.begin().await,
-                Some(Event::Stanza(stanza)) => s.stanza(stanza).await,
-                Some(Event::Disconnected(_)) | None => {
-                    return Err("Bağlantı kesildi. Yeniden giriş yap.");
+                Some(Event::Online { resumed: true, .. }) if up => {
+                    s.emit.emit(Update::Link(true));
                 }
+                Some(Event::Online { .. }) => {
+                    if !std::mem::replace(&mut up, true) {
+                        s.emit.emit(Update::Online);
+                        // Yeni hesabın kasası ancak parola doğrulanınca kurulur.
+                        if let Some((dir, key)) = vault.take() {
+                            s.unlock_vault(&dir, &key);
+                        }
+                    }
+                    s.begin().await;
+                    for cmd in std::mem::take(&mut s.stash) {
+                        s.command(cmd).await;
+                    }
+                }
+                Some(Event::Stanza(stanza)) if up => s.stanza(stanza).await,
+                Some(Event::Stanza(_)) => {}
+                Some(Event::Disconnected(_)) | None => return Err(if up {
+                    "Bağlantı kesildi. Yeniden giriş yap."
+                } else {
+                    "Bağlanılamadı. Hesabını ve sunucu adresini kontrol et."
+                }),
             },
+        }
+        s.commit();
+        if s.ready && !s.trash.is_empty() {
+            let trash = std::mem::take(&mut s.trash);
+            s.wipe_texts(&trash);
+        }
+        if s.pruned.elapsed() > Duration::from_secs(3600) {
+            s.prune();
         }
     }
 }
@@ -760,11 +874,15 @@ impl Session {
     /// Yeni bir sunucu oturumunda kişi listesini, durumu ve eşitlemeyi kurar.
     async fn begin(&mut self) {
         self.emit.emit(Update::Link(true));
-        for (archive, (_, id)) in &self.newest {
+        // Kendi arşivimiz ilk kez alınırken de kalınan yer yazılmaz.
+        self.catching.entry(String::new()).or_default();
+        for (archive, (at, id)) in &self.newest {
             self.resume
                 .entry(archive.clone())
                 .or_insert_with(|| id.clone());
+            self.catching.insert(archive.clone(), *at);
         }
+        self.online.clear();
         self.ready = false;
         self.passed.clear();
         self.pages.clear();
@@ -808,7 +926,7 @@ impl Session {
             self.enter(&room).await;
         }
         let page = match self.resume.remove("") {
-            Some(id) => Page::Missed(id, 20),
+            Some(id) => Page::Missed(id, 1000),
             None => Page::Latest(String::new(), 3),
         };
         self.history(None, page).await;
@@ -829,6 +947,7 @@ impl Session {
                 set.after = Some(after.clone());
                 queryid = MISSED;
             }
+            Page::Fill(after, _) => set.after = Some(after.clone()),
             Page::Older(chat, before) => {
                 set.before = Some(before.clone());
                 if room.is_none() {
@@ -852,6 +971,7 @@ impl Session {
         let first = fin.as_ref().and_then(|f| f.set.first.clone());
         let last = fin.as_ref().and_then(|f| f.set.last.clone());
         let more = fin.as_ref().is_some_and(|f| !f.complete);
+        let archive = room.as_ref().map(BareJid::to_string).unwrap_or_default();
         match page {
             Page::Latest(_, left) => {
                 if fin.is_some() {
@@ -859,20 +979,26 @@ impl Session {
                 }
                 if let Some(first) = first.filter(|_| more && left > 0) {
                     self.history(room, Page::Latest(first.item, left - 1)).await;
-                } else if room.is_none() {
-                    self.ready = true;
-                    self.flush().await;
+                } else {
+                    self.caught_up(&archive).await;
                 }
             }
             Page::Missed(_, left) => {
                 if fin.is_none() {
                     // Kaldığımız mesaj arşivden silinmiş olabilir.
-                    self.history(room, Page::Latest(String::new(), 0)).await;
+                    self.history(room, Page::Latest(String::new(), 20)).await;
                 } else if let Some(last) = last.filter(|_| more && left > 0) {
                     self.history(room, Page::Missed(last, left - 1)).await;
-                } else if room.is_none() {
-                    self.ready = true;
-                    self.flush().await;
+                } else {
+                    // Saklanan geçmişten eskisi sunucuda olabilir.
+                    self.emit.emit(Update::Archive(true));
+                    self.caught_up(&archive).await;
+                }
+            }
+            Page::Fill(_, left) => {
+                self.flush().await;
+                if let Some(last) = last.filter(|_| more && left > 0) {
+                    self.history(room, Page::Fill(last, left - 1)).await;
                 }
             }
             Page::Older(chat, _) => {
@@ -883,12 +1009,24 @@ impl Session {
                     self.emit.emit(Update::Older(id, true));
                     return;
                 }
-                let more = more && first.is_some();
+                let whole = fin.is_some() && !(more && first.is_some());
+                if whole {
+                    self.meta(&id).start = true;
+                }
+                let more = more && first.is_some() && !self.floored.contains(&id);
                 if let Some(first) = first {
                     self.oldest.insert(id.clone(), first.item);
                 }
                 self.emit.emit(Update::Older(id, more));
             }
+        }
+    }
+    /// Arşivin kaçan bölümü bitti, kalınan yer artık yazılabilir.
+    async fn caught_up(&mut self, archive: &str) {
+        self.catching.remove(archive);
+        if archive.is_empty() {
+            self.ready = true;
+            self.flush().await;
         }
     }
     async fn send(&mut self, stanza: impl Into<Stanza>) -> bool {
@@ -1001,18 +1139,17 @@ impl Session {
                 self.pump().await;
             }
             Cmd::Forget(_) => {}
-            Cmd::Fetch(url) => {
-                let emit = self.emit.clone();
-                tokio::task::spawn_blocking(move || {
-                    emit.emit(if photo::kind(&url) == photo::Kind::Voice {
-                        let sound = photo::download(&url).ok().map(Sound::new);
-                        Update::Voice(url, sound)
-                    } else {
-                        let pixels = photo::fetch(&url).ok();
-                        Update::Photo(url, pixels)
-                    });
-                });
-            }
+            Cmd::Fetch(url) => self.fetch(url),
+            Cmd::Cached(urls) => self.cached(urls),
+            Cmd::Person(jid, name) => self.save_person(jid, name).await,
+            Cmd::Unlist(jid) => self.remove_person(jid).await,
+            Cmd::Answer(jid, yes) => self.answer(jid, yes).await,
+            Cmd::Find(query) => self.find(query),
+            Cmd::Until(chat, uid) => self.open_until(&chat, uid),
+            Cmd::Clear(chat) => self.clear_chat(&chat),
+            Cmd::Keep(days) => self.keep_for(days),
+            Cmd::Backup(password) => self.backup(password),
+            Cmd::Restore(data, password) => self.restore(data, password),
             Cmd::Join(target) => {
                 let room = if target.contains('@') {
                     address(&target)
@@ -1051,6 +1188,7 @@ impl Session {
                     self.tell_read(&chat).await;
                 }
                 self.late.remove(&chat);
+                self.read_here(&chat);
                 let last = self.seen.get(&chat).and_then(|seen| {
                     seen.iter()
                         .filter(|s| !s.archive.is_empty())
@@ -1063,7 +1201,7 @@ impl Session {
                     return;
                 }
                 let Some(jid) = address(&chat) else { return };
-                let by = if self.rooms.contains_key(&jid) {
+                let by = if self.is_group(&chat) {
                     jid
                 } else {
                     self.me.clone()
@@ -1076,17 +1214,16 @@ impl Session {
             }
             Cmd::Older(chat) => {
                 let Some(jid) = address(&chat) else { return };
-                let known = self.seen.get(&chat).and_then(|seen| {
-                    seen.iter()
-                        .filter(|s| !s.archive.is_empty())
-                        .min_by_key(|s| s.at)
-                });
-                let before = self
-                    .oldest
-                    .get(&chat)
-                    .cloned()
-                    .or_else(|| known.map(|s| s.archive.clone()))
-                    .unwrap_or_default();
+                if self.older_kept(&chat) {
+                    return;
+                }
+                if self.metas.get(&chat).is_some_and(|m| m.start) {
+                    self.emit.emit(Update::Older(chat, false));
+                    return;
+                }
+                let before = self.oldest.get(&chat).cloned();
+                let before = before.or_else(|| self.first_known(&chat));
+                let before = before.unwrap_or_default();
                 let room = self.rooms.contains_key(&jid).then(|| jid.clone());
                 self.history(room, Page::Older(jid, before)).await;
             }
@@ -1125,7 +1262,9 @@ impl Session {
         self.seen.remove(&id);
         self.newest.remove(&id);
         self.resume.remove(&id);
+        self.catching.remove(&id);
         self.oldest.remove(&id);
+        self.forget_chat(&id);
         true
     }
     /// Gruptan başka bir cihazda ayrılındı.
@@ -1394,6 +1533,7 @@ impl Session {
                 file: out.link.is_some(),
                 own: true,
                 secure,
+                locked: false,
                 archive: String::new(),
                 id,
                 at: chrono::Local::now(),
@@ -1583,6 +1723,7 @@ impl Session {
         let show = message.payload.is_some();
         let Some(vault) = &mut self.vault else {
             arrival.text = "Şifreli mesaj. Bu cihazda açılamıyor.".into();
+            arrival.locked = true;
             (arrival.replace, arrival.reply) = (None, None);
             if show {
                 self.deliver(arrival);
@@ -1636,7 +1777,13 @@ impl Session {
         };
         let opened = text.is_ok();
         let unset = vault.mode(&arrival.chat).is_none();
+        arrival.locked = !opened;
         arrival.text = text.unwrap_or_else(Into::into);
+        if !opened && arrival.replace.is_some() && !arrival.fresh {
+            // Girişten önceki düzenleme. Düzelttiği mesaj da okunamıyor, ayrı satır olmasın.
+            let at = arrival.at.timestamp_millis();
+            return self.passed_by(&arrival, at);
+        }
         if !opened {
             // Hata yazısı ne bir mesajın yerine geçer ne de alıntı taşır.
             (arrival.replace, arrival.reply) = (None, None);
@@ -1663,11 +1810,15 @@ impl Session {
         }
     }
     /// Çıkışta bu cihazı hesabın şifreleme listesinden kaldırır.
-    async fn forget(&mut self) {
+    async fn forget(&mut self, up: bool) {
+        self.store = None;
         let Some(vault) = self.vault.take() else {
             return;
         };
         vault.destroy();
+        if !up {
+            return;
+        }
         let mine = vault.device();
         let mut tokens = vec![];
         if let Some(own) = self.devices.get(&self.me.to_string())
@@ -1756,6 +1907,10 @@ impl Session {
                     return;
                 };
                 let mut secret = None;
+                let copy = match &media {
+                    Media::File(_) => vec![],
+                    _ => data.clone(),
+                };
                 if secure {
                     let Ok((sealed, key)) = omemo::seal_file(&data) else {
                         self.emit.emit(Update::Sent);
@@ -1789,6 +1944,7 @@ impl Session {
                         data,
                         media,
                         secret,
+                        copy,
                     }),
                 )
                 .await;
@@ -1830,6 +1986,7 @@ impl Session {
                     shared::notify(&chat, &self.title(&chat), &text, group);
                 }
             }
+            Inner::Restored(plain) => self.restored(plain).await,
             Inner::Reply(ask, payload) => self.reply(ask, payload).await,
         }
     }
@@ -1840,10 +1997,12 @@ impl Session {
                 let Some(Ok(roster)) = payload.map(Roster::try_from) else {
                     return;
                 };
-                for item in roster.items {
-                    let name = item.name.unwrap_or_default();
-                    self.names.insert(item.jid.to_string(), name.clone());
-                    self.emit.emit(Update::Contact(item.jid.to_string(), name));
+                self.whole_roster(roster);
+            }
+            Ask::Person(chat) => {
+                if failed {
+                    self.emit
+                        .failed(format!("{chat} kaydedilemedi. Tekrar dene."));
                 }
             }
             Ask::Bookmarks => {
@@ -1868,6 +2027,15 @@ impl Session {
                     .collect::<Vec<_>>();
                 for room in gone {
                     self.dropped(room).await;
+                }
+                // Turna kapalıyken ayrılınan gruplar.
+                let gone = self.metas.iter().filter(|(chat, meta)| {
+                    let room = address(chat);
+                    meta.group && meta.kept && room.is_some_and(|r| !kept.contains(&r))
+                });
+                for chat in gone.map(|(c, _)| c.clone()).collect::<Vec<_>>() {
+                    self.forget_chat(&chat);
+                    self.emit.emit(Update::Left(chat));
                 }
             }
             Ask::Marks => {
@@ -1934,7 +2102,7 @@ impl Session {
             }
             Ask::Slot(job) => {
                 let slot = payload.and_then(|p| SlotResult::try_from(p).ok());
-                let inner = self.inner.clone();
+                let (inner, shelf) = (self.inner.clone(), self.shelf.clone());
                 tokio::task::spawn_blocking(move || {
                     let url = slot.and_then(|slot| {
                         photo::upload(&slot, &job.data, job.media.mime(job.secret.is_some()))
@@ -1945,6 +2113,11 @@ impl Session {
                         })
                     });
                     let secure = job.secret.is_some();
+                    if let (Some(url), Some(shelf)) = (&url, shelf)
+                        && !job.copy.is_empty()
+                    {
+                        shelf.put(url, &job.copy);
+                    }
                     let _ = inner.send(Inner::Uploaded(job.to, job.media, url, secure));
                 });
             }
@@ -2048,6 +2221,7 @@ impl Session {
                 if !failed {
                     if let Some(state) = self.rooms.get_mut(&room) {
                         state.kept = true;
+                        self.meta(&room.to_string()).kept = true;
                     }
                 } else {
                     self.emit.failed(
@@ -2059,6 +2233,8 @@ impl Session {
     }
     async fn bookmarked(&mut self, room: BareJid, mark: Conference) {
         self.name(&room, mark.name);
+        let meta = self.meta(&room.to_string());
+        (meta.group, meta.kept) = (true, true);
         match self.rooms.get_mut(&room) {
             Some(state) => state.kept = true,
             None => {
@@ -2077,6 +2253,7 @@ impl Session {
         };
         let (chat, id) = (chat.0, mark.stanza_id.id);
         self.marks.insert(chat.clone(), id.clone());
+        self.recall(&chat, &id);
         let Some(seen) = self.seen.get(&chat) else {
             return;
         };
@@ -2085,6 +2262,7 @@ impl Session {
                 shared::clear(&chat);
                 self.late.remove(&chat);
             }
+            self.note_read(&chat, at);
             self.emit.emit(Update::Read(chat, at));
         }
     }
@@ -2146,10 +2324,16 @@ impl Session {
         if !everyone {
             let token = format!("{chat}/{}", target.id);
             let secrets = std::mem::take(&mut target.secrets);
+            let link = std::mem::take(&mut target.link);
             // Sonradan gelen düzenlemesi de saklanmasın.
-            target.gone = true;
+            (target.gone, target.hidden) = (true, true);
+            self.unshelve(&link);
+            self.dirty.remove(&(chat.clone(), uid));
             let saved = self.vault.as_mut().map(|v| {
-                secrets.iter().try_for_each(|s| v.forget(s))?;
+                v.forget(&secrets)?;
+                if let Some(store) = &self.store {
+                    store.erase(uid)?;
+                }
                 v.hide(token)
             });
             if !matches!(saved, Some(Ok(()))) {
@@ -2207,6 +2391,7 @@ impl Session {
         ));
     }
     fn retracted(&mut self, chat: String, gone: Gone) {
+        self.recall(&chat, &gone.id);
         let mut seen = self.seen.get_mut(&chat).into_iter().flatten();
         let target = seen.find(|s| {
             let id = if gone.group { &s.archive } else { &s.stanza };
@@ -2221,9 +2406,11 @@ impl Session {
             return;
         }
         let (uid, secrets) = (target.uid, std::mem::take(&mut target.secrets));
-        for secret in &secrets {
-            self.wipe_text(secret);
-        }
+        let link = std::mem::take(&mut target.link);
+        target.empty();
+        self.touch(&chat, uid);
+        self.unshelve(&link);
+        self.wipe_texts(&secrets);
         if !gone.own {
             // Bildirimde silinen metin kalmasın.
             if let Some(late) = self.late.get_mut(&chat) {
@@ -2233,15 +2420,25 @@ impl Session {
         }
         self.emit.emit(Update::Erased(chat, uid, true));
     }
-    fn wipe_text(&mut self, secret: &str) {
+    fn unshelve(&self, link: &str) {
+        if let Some(shelf) = self.shelf.as_ref().filter(|_| !link.is_empty()) {
+            shelf.remove(link);
+        }
+    }
+    fn wipe_texts(&mut self, secrets: &[String]) {
         if let Some(vault) = &mut self.vault
-            && let Err(e) = vault.forget(secret)
+            && let Err(e) = vault.forget(secrets)
         {
             eprintln!("Turna: silinen metin kasadan çıkarılamadı: {e}");
         }
     }
     fn deliver(&mut self, mut a: Arrival) {
         let at = a.at.timestamp_millis();
+        if self.skips(&a, at) {
+            self.passed_by(&a, at);
+            self.trash.push(a.secret);
+            return;
+        }
         // Silinen şifreli mesajın kasadaki metni boştur.
         let blank = a.secure && a.text.is_empty();
         let quote = self.quote(&mut a);
@@ -2256,7 +2453,7 @@ impl Session {
                 sender: a.sender.clone(),
                 who: a.who.clone(),
                 id,
-                group: address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j)),
+                group: self.is_group(&a.chat),
                 live: !a.old || a.fresh,
                 at,
                 act: Act::Edit {
@@ -2273,9 +2470,10 @@ impl Session {
                 Some(_) => {}
             }
         }
+        let chat = a.chat.clone();
         let link = photo::link(&a.text, a.file).unwrap_or_default();
         let key = format!("{}{}/{}", if a.own { "+" } else { "" }, a.sender, a.id);
-        let group = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
+        let group = self.is_group(&a.chat);
         let token = format!("{}/{key}", a.chat);
         let hidden = self.vault.as_ref().is_some_and(|v| v.hides(&token));
         let target = if group { &a.archive } else { &a.id };
@@ -2284,23 +2482,35 @@ impl Session {
             || gone
                 .clone()
                 .any(|g| g.hits(a.own, &a.sender, &a.who, target));
+        let mark = self.marks.get(&a.chat).cloned();
+        let read = !a.archive.is_empty() && mark.as_ref() == Some(&a.archive);
+        if self.seen.get(&a.chat).is_some_and(|s| s.len() > 3000) {
+            // Bellekten çıkacak mesaj önce diske yazılır.
+            self.commit();
+            self.seen.get_mut(&a.chat).unwrap().pop_front();
+        }
         let seen = self.seen.entry(a.chat.clone()).or_default();
         let twin = seen.iter_mut().find(|s| {
             let both = !s.archive.is_empty() && !a.archive.is_empty();
             if both {
                 s.archive == a.archive
             } else {
-                (a.old || s.old) && s.id == key && s.text == a.text
+                (a.old || s.old) && s.id == key && (s.gone || s.text == a.text)
             }
         });
         let known = twin.is_some();
         let at = match twin {
             Some(twin) => {
+                let learns = (twin.archive.is_empty() && !a.archive.is_empty())
+                    || (twin.who.is_none() && a.who.is_some());
                 if twin.archive.is_empty() {
                     twin.archive = a.archive.clone();
                 }
                 if twin.who.is_none() {
                     twin.who = a.who.clone();
+                }
+                if learns {
+                    self.dirty.insert((chat.clone(), twin.uid));
                 }
                 twin.at
             }
@@ -2313,30 +2523,39 @@ impl Session {
                     sender: a.sender.clone(),
                     who: a.who.clone(),
                     stanza: a.id.clone(),
-                    secrets: if gone { vec![] } else { vec![a.secret.clone()] },
+                    secrets: if gone || a.secret.is_empty() {
+                        vec![]
+                    } else {
+                        vec![a.secret.clone()]
+                    },
                     secure: a.secure,
                     archive: a.archive.clone(),
                     id: key,
                     text: a.text.clone(),
                     at,
                     old: a.old,
-                    now: about::shown(&a.text, &link),
+                    body: a.text.clone(),
+                    link: link.clone(),
+                    quote,
+                    unread: !a.own && !gone && (a.fresh || mark.is_some()),
+                    locked: a.locked,
+                    patched: edited,
+                    hidden,
                     edited: i64::MIN,
                     reactions: vec![],
                     tick: 0,
                     markable: a.markable,
                 });
-                if seen.len() > 3000 {
-                    seen.pop_front();
+                if gone {
+                    seen.back_mut().unwrap().empty();
                 }
+                self.dirty.insert((chat.clone(), self.uid));
                 at
             }
         };
         if !known && gone {
-            self.wipe_text(&a.secret);
+            self.trash.push(a.secret.clone());
         }
-        let mark = self.marks.get(&a.chat).cloned();
-        let read = !a.archive.is_empty() && mark.as_ref() == Some(&a.archive);
         self.passed_by(&a, at);
         if !known && !hidden {
             if a.fresh && !a.own && !read && !gone {
@@ -2361,22 +2580,9 @@ impl Session {
                     shared::notify(&a.chat, &self.title(&a.chat), &text, group);
                 }
             }
-            self.emit.emit(Update::Line(Line {
-                uid: self.uid,
-                gone,
-                chat: a.chat.clone(),
-                sender: a.sender,
-                text: if gone { String::new() } else { a.text },
-                link: if gone { String::new() } else { link },
-                own: a.own,
-                unread: !a.own && !gone && (a.fresh || mark.is_some()),
-                secure: a.secure,
-                at,
-                time: clock(a.at),
-                quote: quote.filter(|_| !gone),
-                edited,
-                ..Default::default()
-            }));
+            let line = self.seen[&chat].back().unwrap().line(&chat);
+            self.reach(&chat, at, line.uid);
+            self.emit.emit(Update::Line(line));
         }
         if !known {
             self.settle(&a.chat);
@@ -2384,6 +2590,7 @@ impl Session {
         if read || a.own {
             // Kendi yanıtımızdan öncekiler de okunmuştur.
             self.late.remove(&a.chat);
+            self.note_read(&a.chat, at);
         }
         if read {
             self.emit.emit(Update::Read(a.chat, at));
@@ -2392,7 +2599,7 @@ impl Session {
     /// Kopmadan sonra kaçanlar bu kayıttan sonra aranır.
     fn passed_by(&mut self, a: &Arrival, at: i64) {
         if !a.archive.is_empty() {
-            let room = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
+            let room = self.is_group(&a.chat);
             let archive = if room { a.chat.clone() } else { String::new() };
             let newest = self.newest.entry(archive).or_default();
             if at >= newest.0 {
@@ -2403,6 +2610,14 @@ impl Session {
     fn name(&mut self, room: &BareJid, name: Option<String>) {
         if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
             self.names.insert(room.to_string(), name.clone());
+            if self
+                .metas
+                .get(&room.to_string())
+                .is_none_or(|m| m.name != name)
+            {
+                let meta = self.meta(&room.to_string());
+                (meta.name, meta.group) = (name.clone(), true);
+            }
             self.emit
                 .emit(Update::Group(room.to_string(), Some(name), None));
         }
@@ -2443,6 +2658,9 @@ impl Session {
                 })
                 .await;
             }
+            Stanza::Iq(Iq::Set {
+                id, from, payload, ..
+            }) if payload.is("query", ns::ROSTER) => self.pushed(from, id, payload).await,
             _ => {}
         }
     }
@@ -2522,8 +2740,13 @@ impl Session {
         self.incoming(msg, None).await;
     }
     async fn presence(&mut self, presence: Presence) {
-        let Some(from) = presence.from else { return };
+        let Some(from) = presence.from.clone() else {
+            return;
+        };
         let room = from.to_bare();
+        if !self.rooms.contains_key(&room) {
+            return self.person_presence(from, presence).await;
+        }
         let nick = from
             .resource()
             .map(|r| r.as_str().to_owned())
@@ -2610,6 +2833,10 @@ impl Session {
                     return;
                 }
                 state.nick = nick.clone();
+                if self.metas.get(&id).is_none_or(|m| !m.group) {
+                    self.fresh.insert(id.clone());
+                    self.metas.entry(id.clone()).or_default().group = true;
+                }
                 let first = !std::mem::replace(&mut state.joined, true);
                 let asked = std::mem::take(&mut state.asked);
                 let save = !std::mem::replace(&mut state.saved, true);
@@ -2627,7 +2854,7 @@ impl Session {
                     self.save(&room, &nick).await;
                 }
                 if let Some(last) = self.resume.remove(&id) {
-                    self.history(Some(room), Page::Missed(last, 20)).await;
+                    self.history(Some(room), Page::Missed(last, 1000)).await;
                 }
             }
             _ => {}
@@ -2768,7 +2995,10 @@ impl Session {
             }
             let Some(nick) = nick else { return };
             own = nick == room.nick || room.own.contains(&nick);
-            fresh = delay.is_none() || room.synced;
+            // Kapalıyken yazılanlar, grubun gönderdiği geçmişten gelse de yenidir.
+            let missed = self.catching.get(&id).zip(delay);
+            let missed = missed.is_some_and(|(last, at)| at.timestamp_millis() > *last);
+            fresh = delay.is_none() || room.synced || missed;
             // Grubun arşivi, mesajla birlikte gerçek adresi de verebilir.
             real = msg
                 .payloads
@@ -2858,6 +3088,7 @@ impl Session {
             file,
             own,
             secure: false,
+            locked: false,
             archive,
             replace: about::replaces(&msg),
             reply: about::replies(&msg),
@@ -2995,6 +3226,17 @@ pub fn clock(at: Time) -> String {
         "%d.%m %H:%M"
     };
     at.format(format).to_string()
+}
+
+impl Seen {
+    /// Silinen mesajdan geriye içerik kalmaz.
+    fn empty(&mut self) {
+        self.text.clear();
+        self.body.clear();
+        self.link.clear();
+        self.quote = None;
+        self.reactions.clear();
+    }
 }
 
 #[test]

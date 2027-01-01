@@ -188,7 +188,7 @@ impl Session {
             (!id.is_empty()).then(|| About::Reply {
                 id: id.clone(),
                 to,
-                quote: short(&s.now),
+                quote: short(&s.now()),
                 secure,
             })
         });
@@ -267,7 +267,7 @@ impl Session {
     /// Yabancıya çevrimiçi olduğumuz söylenmez: kişi listede olmalı veya ona yazmış olmalıyız.
     pub(super) fn knows(&self, chat: &str) -> bool {
         self.names.contains_key(chat)
-            || address(chat).is_some_and(|j| self.rooms.contains_key(&j))
+            || self.is_group(chat)
             || self.seen.get(chat).is_some_and(|s| s.iter().any(|s| s.own))
     }
     pub(super) async fn typing(&mut self, to: BareJid, on: bool) {
@@ -302,10 +302,12 @@ impl Session {
     }
     /// Değişikliği uygular. Hedefi bulunamazsa geri verir.
     pub(super) fn change(&mut self, chat: &str, change: Change) -> Option<Change> {
+        self.recall(chat, &change.id);
         let seen = self.seen.entry(chat.into()).or_default();
         let Some(at) = seen.iter().position(|s| change.fits(s)) else {
             return Some(change);
         };
+        self.dirty.insert((chat.into(), seen[at].uid));
         let target = &mut seen[at];
         let (uid, gone) = (target.uid, target.gone);
         match &change.act {
@@ -314,7 +316,7 @@ impl Session {
             } => {
                 if gone {
                     let secret = secret.clone();
-                    self.wipe_text(&secret);
+                    self.wipe_texts(&[secret]);
                     return None;
                 }
                 if !secret.is_empty() && !target.secrets.contains(secret) {
@@ -322,7 +324,8 @@ impl Session {
                 }
                 if change.newer(&mut target.edited) {
                     let link = photo::link(text, *file).unwrap_or_default();
-                    target.now = shown(text, &link);
+                    target.body = text.clone();
+                    target.link = link.clone();
                     self.emit
                         .emit(Update::Edited(chat.into(), uid, text.clone(), link));
                 }
@@ -337,13 +340,7 @@ impl Session {
                 });
                 if change.newer(&mut all[at].1) {
                     all[at].2 = list.clone();
-                    let mut counts = Vec::<(String, usize)>::new();
-                    for emoji in all.iter().flat_map(|r| &r.2) {
-                        match counts.iter_mut().find(|c| c.0 == *emoji) {
-                            Some(c) => c.1 += 1,
-                            None => counts.push((emoji.clone(), 1)),
-                        }
-                    }
+                    let counts = counts(all);
                     let mine = all.iter().find(|r| r.0.0);
                     let mine = mine.and_then(|r| r.2.first().cloned()).unwrap_or_default();
                     self.emit
@@ -364,6 +361,7 @@ impl Session {
                 for s in seen.iter_mut().filter(|s| s.own && s.at <= until) {
                     if s.tick < 2 {
                         s.tick = 2;
+                        self.dirty.insert((chat.into(), s.uid));
                         self.emit.emit(Update::Ticked(chat.into(), s.uid, 2));
                     }
                 }
@@ -400,6 +398,7 @@ impl Session {
             for s in seen.filter(|s| s.uid == uid) {
                 s.tick = 2;
             }
+            self.touch(chat, uid);
             self.emit.emit(Update::Ticked(chat.into(), uid, 2));
         }
     }
@@ -427,7 +426,7 @@ impl Session {
         let text = if s.gone {
             "Silinen mesaj".into()
         } else {
-            short(&s.now)
+            short(&s.now())
         };
         Some((who, text))
     }
@@ -474,6 +473,17 @@ impl Session {
         }
         true
     }
+}
+/// Her tepkiden kaç tane var.
+pub(super) fn counts(all: &[Reacted]) -> Vec<(String, usize)> {
+    let mut counts = Vec::<(String, usize)>::new();
+    for emoji in all.iter().flat_map(|r| &r.2) {
+        match counts.iter_mut().find(|c| c.0 == *emoji) {
+            Some(c) => c.1 += 1,
+            None => counts.push((emoji.clone(), 1)),
+        }
+    }
+    counts
 }
 /// Alıntıda ve bildirimde görünen metin.
 pub(super) fn shown(text: &str, link: &str) -> String {

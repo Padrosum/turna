@@ -5,6 +5,8 @@ use std::sync::mpsc::Receiver;
 struct User {
     out: mpsc::Sender<Cmd>,
     events: Receiver<Update>,
+    /// Birlikte gelen saklı mesajlar tek tek verilir.
+    queue: std::cell::RefCell<VecDeque<Update>>,
     _stop: tokio::sync::oneshot::Sender<()>,
 }
 fn login(name: &str, password: &str) -> User {
@@ -30,23 +32,36 @@ fn start(
     server: String,
     vault: Option<(std::path::PathBuf, [u8; 32])>,
 ) -> User {
+    begin(name, password, server, vault, false)
+}
+fn begin(
+    name: &str,
+    password: &str,
+    server: String,
+    vault: Option<(std::path::PathBuf, [u8; 32])>,
+    saved: bool,
+) -> User {
     #[allow(deprecated)]
     let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
     let (out, rx) = mpsc::channel(8);
     let (tx, events) = std::sync::mpsc::channel();
     let (_stop, cancel) = tokio::sync::oneshot::channel();
-    launch(
-        address(&format!("{name}@localhost")).unwrap(),
-        password.into(),
+    let start = Start {
+        jid: address(&format!("{name}@localhost")).unwrap(),
+        password: password.into(),
         server,
-        false,
-        false,
+        patient: false,
+        saved,
+        create: false,
         vault,
-        rx,
-        tx,
-        cancel,
-    );
-    User { out, events, _stop }
+    };
+    launch(start, rx, tx, cancel);
+    User {
+        out,
+        events,
+        queue: Default::default(),
+        _stop,
+    }
 }
 impl User {
     fn send(&self, cmd: Cmd) {
@@ -57,10 +72,16 @@ impl User {
         let end = std::time::Instant::now() + Duration::from_secs(40);
         loop {
             let left = end.saturating_duration_since(std::time::Instant::now());
-            let event = self
-                .events
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("beklenen olay gelmedi: {what}"));
+            let queued = self.queue.borrow_mut().pop_front();
+            let event = queued.unwrap_or_else(|| {
+                let event = self.events.recv_timeout(left);
+                event.unwrap_or_else(|_| panic!("beklenen olay gelmedi: {what}"))
+            });
+            if let Update::Past(_, lines, _) = event {
+                let lines = lines.into_iter().map(Update::Line);
+                self.queue.borrow_mut().extend(lines);
+                continue;
+            }
             if let Update::Failed(text) = &event {
                 println!("  ({what}) bilgi: {text}");
             }
@@ -93,6 +114,18 @@ impl User {
     }
 }
 
+/// 0.7'den gelen cihaz: kasa var, saklanan geçmiş yok. Her şey arşivden kurulur.
+fn upgraded(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().starts_with("db"))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
 fn docker(args: &[&str]) -> std::process::Output {
     let container = std::env::var("TURNA_TEST_CONTAINER").unwrap();
     let mut command = std::process::Command::new("docker");
@@ -547,6 +580,7 @@ fn erases_messages() {
     drop((efe, ada));
     std::thread::sleep(Duration::from_secs(2));
     let server = || std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    upgraded(&at("efe"));
     for (name, want) in [("efe", 2), ("ada", 3)] {
         let user = start(name, "test-only", server(), Some((at(name), [7; 32])));
         // Arşivde önce mesaj, sonra silme isteği durur. Ekranda kalan sonuca bakılır.
@@ -610,18 +644,22 @@ fn creates_account() {
         let (out, rx) = mpsc::channel(8);
         let (tx, events) = std::sync::mpsc::channel();
         let (_stop, cancel) = tokio::sync::oneshot::channel();
-        launch(
-            address(&format!("{name}@localhost")).unwrap(),
-            "uzun-bir-parola".into(),
-            std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
-            false,
-            true,
-            None,
-            rx,
-            tx,
-            cancel,
-        );
-        User { out, events, _stop }
+        let start = Start {
+            jid: address(&format!("{name}@localhost")).unwrap(),
+            password: "uzun-bir-parola".into(),
+            server: std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
+            patient: false,
+            saved: false,
+            create: true,
+            vault: None,
+        };
+        launch(start, rx, tx, cancel);
+        User {
+            out,
+            events,
+            queue: Default::default(),
+            _stop,
+        }
     };
     let new = open("yeni.kisi");
     new.online();
@@ -847,6 +885,7 @@ fn answers_and_marks() {
     // Yeniden açılışta hepsi arşivden aynı hâle gelir.
     drop((efe, ada, desk));
     std::thread::sleep(Duration::from_secs(2));
+    upgraded(&at("efe"));
     for name in ["ada", "efe"] {
         let user = start(
             name,
@@ -863,6 +902,8 @@ fn answers_and_marks() {
                         quote: l.quote.clone(),
                         gone: l.gone,
                         own: l.own,
+                        tick: l.tick,
+                        reactions: l.reactions.clone(),
                         ..Default::default()
                     };
                     assert!(lines.insert(l.uid, copy).is_none());
@@ -934,4 +975,238 @@ fn wrong_password_ends() {
     user.wait("kapanış", |u| {
         matches!(u, Update::Closed(_)).then_some(())
     });
+}
+
+impl User {
+    /// `done` olana kadar gelen mesajların metni ve yeni olup olmadığı.
+    fn lines_until(&self, done: impl Fn(&Update) -> bool) -> Vec<(String, bool)> {
+        let mut lines = vec![];
+        self.wait("mesajlar", |u| {
+            if let Update::Line(l) = u {
+                lines.push((l.text.clone(), l.unread));
+            }
+            done(u).then_some(())
+        });
+        lines
+    }
+    fn past(&self, chat: &str) -> (Vec<String>, Option<bool>) {
+        loop {
+            let event = self.events.recv_timeout(Duration::from_secs(20)).unwrap();
+            if let Update::Past(id, lines, more) = event
+                && id == chat
+            {
+                return (lines.into_iter().map(|l| l.text).collect(), more);
+            }
+        }
+    }
+    fn hits(&self, query: &str) -> Vec<Hit> {
+        self.send(Cmd::Find(query.into()));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < end {
+            if let Ok(Update::Found(_, hits)) = self.events.recv_timeout(Duration::from_secs(20)) {
+                return hits;
+            }
+        }
+        panic!("arama bitmedi");
+    }
+    fn restored(&self) -> Result<usize, String> {
+        self.wait("geri yükleme", |u| match u {
+            Update::Restored(result) => Some(result.clone()),
+            _ => None,
+        })
+    }
+}
+/// Geçmiş: bağlantısız açılış, yalnız eksikler, arama, yedek, silme ve çıkış.
+#[test]
+fn keeps_history() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let server = std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    let again = |place: &str, server: &str| {
+        let vault = Some((at(place), [7; 32]));
+        begin("efe", "test-only", server.into(), vault, true)
+    };
+    let efe = secure("efe", &at("efe"));
+    std::thread::sleep(Duration::from_secs(1));
+    let ada = secure("ada", &at("ada"));
+    let chat = "ada@localhost";
+    for n in 0..70 {
+        ada.send(Cmd::Text(j("efe"), format!("GIZLI-{n}")));
+    }
+    ada.sealed("GIZLI-69");
+    efe.sealed("GIZLI-69");
+    efe.send(Cmd::Text(j("ada"), "GIZLI-yanlıs".into()));
+    let uid = efe.uid("GIZLI-yanlıs");
+    ada.sealed("GIZLI-yanlıs");
+    efe.send(Cmd::Edit(j("ada"), "GIZLI-doğru".into(), uid));
+    efe.edited(uid, "GIZLI-doğru");
+    efe.send(Cmd::React(chat.into(), uid, "👍".into()));
+    efe.reacted(uid, &[("👍", 1)], "👍");
+
+    // Grup da saklanır, kapalıyken yazılanlar yeni sayılır.
+    ada.send(Cmd::Create("Göl".into(), vec![j("efe")], true));
+    let room = efe.wait("davet", |u| match u {
+        Update::Invited(room, _) => Some(room.clone()),
+        _ => None,
+    });
+    efe.send(Cmd::Join(room.clone()));
+    efe.joined(&room);
+    std::thread::sleep(Duration::from_secs(1));
+    ada.send(Cmd::Text(address(&room).unwrap(), "GIZLI-grup".into()));
+    efe.sealed("GIZLI-grup");
+    efe.send(Cmd::Read(chat.into(), true));
+    efe.send(Cmd::Read(room.clone(), true));
+    std::thread::sleep(Duration::from_secs(1));
+    drop(efe);
+    std::thread::sleep(Duration::from_secs(2));
+
+    // Sunucuya ulaşılamasa da geçmiş açılır, eskisi cihazdan gelir, arama çalışır.
+    let efe = again("efe", "127.0.0.1:1");
+    let (lines, more) = efe.past(chat);
+    assert_eq!((lines.len(), more), (50, Some(true)));
+    assert_eq!(lines[0], "GIZLI-21");
+    assert_eq!(lines.last().unwrap(), "GIZLI-doğru");
+    efe.wait("açılış", |u| matches!(u, Update::Opened).then_some(()));
+    efe.send(Cmd::Older(chat.into()));
+    let (older, more) = efe.past(chat);
+    assert_eq!((older.len(), more), (21, None));
+    assert_eq!(older[0], "GIZLI-0");
+    let hits = efe.hits("gizlı-DOĞRU");
+    assert_eq!((hits.len(), hits[0].uid), (1, uid));
+    assert!(efe.hits("yanlıs").is_empty());
+    drop(efe);
+
+    ada.send(Cmd::Text(j("efe"), "GIZLI-yeni".into()));
+    ada.sealed("GIZLI-yeni");
+    ada.send(Cmd::Text(address(&room).unwrap(), "GIZLI-gruba".into()));
+    ada.sealed("GIZLI-gruba");
+    let efe = again("efe", &server);
+    let mut fresh = 0;
+    let mut all = vec![];
+    efe.wait("yeniler", |u| {
+        if let Update::Line(l) = u {
+            all.push(l.text.clone());
+            let new = l.text == "GIZLI-yeni" || l.text == "GIZLI-gruba";
+            assert_eq!(l.unread && !l.own && new, new, "{}", l.text);
+            fresh += new as usize;
+        }
+        (fresh == 2).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    while let Ok(u) = efe.events.try_recv() {
+        assert!(!matches!(u, Update::Line(_)), "yinelenen mesaj");
+    }
+    let mut once = all.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), all.len());
+
+    // Yedek: yanlış parola ve başka hesap reddedilir.
+    efe.send(Cmd::Backup("uzun parola".into()));
+    let data = efe.wait("yedek", |u| match u {
+        Update::Backup(data) => Some(data.clone().unwrap()),
+        _ => None,
+    });
+    assert!(!data.windows(5).any(|w| w == b"GIZLI"));
+    efe.send(Cmd::Restore(data.clone(), "uzun parola".into()));
+    assert_eq!(efe.restored(), Ok(0));
+    ada.send(Cmd::Restore(data.clone(), "uzun parola".into()));
+    assert!(ada.restored().unwrap_err().contains("başka bir hesaba"));
+    // Yeni cihaz eski şifreli mesajları okuyamaz, yedek onları geri getirir.
+    let fresh = secure("efe", &at("yeni"));
+    fresh.send(Cmd::Restore(data.clone(), "yanlış parola".into()));
+    assert!(fresh.restored().unwrap_err().contains("Parola"));
+    fresh.send(Cmd::Restore(data, "uzun parola".into()));
+    assert!(fresh.wait("sıfırlama", |u| {
+        matches!(u, Update::Reset).then_some(true)
+    }));
+    let (lines, _) = fresh.past(chat);
+    assert!(lines.contains(&"GIZLI-doğru".to_owned()), "{lines:?}");
+    assert!(lines.iter().all(|l| l.starts_with("GIZLI")), "{lines:?}");
+    assert!(fresh.restored().unwrap() >= 70);
+    assert_eq!(fresh.hits("gizli-doğru").len(), 1);
+
+    // Silinen geçmiş yeniden açılınca da, sunucudan da dönmez.
+    efe.send(Cmd::Clear(chat.into()));
+    efe.wait("silme", |u| matches!(u, Update::Cleared(_)).then_some(()));
+    efe.send(Cmd::Older(chat.into()));
+    assert!(!efe.wait("eskisi yok", |u| match u {
+        Update::Older(_, more) => Some(*more),
+        _ => None,
+    }));
+    assert!(efe.hits("GIZLI-doğru").is_empty());
+    drop(efe);
+    std::thread::sleep(Duration::from_secs(1));
+    let efe = again("efe", &server);
+    let lines = efe.lines_until(|u| matches!(u, Update::Archive(_)));
+    let lines = lines.into_iter().map(|l| l.0).collect::<Vec<_>>();
+    assert!(lines.contains(&"GIZLI-grup".to_owned()), "{lines:?}");
+    assert!(!lines.iter().any(|l| l == "GIZLI-doğru" || l == "GIZLI-5"));
+    // Silmeden sonra yazışma sürer.
+    ada.send(Cmd::Text(j("efe"), "GIZLI-sonra".into()));
+    efe.sealed("GIZLI-sonra");
+
+    let (guard, ended) = tokio::sync::oneshot::channel::<()>();
+    efe.send(Cmd::Forget(guard));
+    assert!(ended.blocking_recv().is_err());
+    assert_eq!(std::fs::read_dir(at("efe")).unwrap().count(), 0);
+}
+/// Kişi ekleme, onay, çevrimiçi bilgisi, ad değiştirme ve çıkarma iki cihazda da görünür.
+#[test]
+fn manages_contacts() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ada = secure("ada", &dir.path().join("ada"));
+    let other = login("ada", "test-only");
+    other.online();
+    let efe = secure("efe", &dir.path().join("efe"));
+    let contact = |user: &User, id: &str, name: &str, waiting: bool| {
+        user.wait(&format!("{id} {name} {waiting}"), |u| {
+            matches!(u, Update::Contact(i, n, w) if i == id && n == name && *w == waiting)
+                .then_some(())
+        })
+    };
+    let asked = |user: &User, on: bool| {
+        user.wait("istek", |u| {
+            matches!(u, Update::Asked(_, o) if *o == on).then_some(())
+        })
+    };
+    let presence = |user: &User, id: &str, want: u8| {
+        user.wait("durum", |u| {
+            matches!(u, Update::Presence(i, p) if i == id && *p == want).then_some(())
+        })
+    };
+    ada.send(Cmd::Person(j("ada"), String::new()));
+    ada.failed("Kendi adresini");
+    ada.send(Cmd::Person(j("efe"), "Efe Ağabey".into()));
+    contact(&ada, "efe@localhost", "Efe Ağabey", true);
+    contact(&other, "efe@localhost", "Efe Ağabey", true);
+    asked(&efe, true);
+    efe.send(Cmd::Answer(j("ada"), true));
+    asked(&efe, false);
+    contact(&ada, "efe@localhost", "Efe Ağabey", false);
+    // Karşılıklı ekleme yeniden sorulmaz.
+    contact(&efe, "ada@localhost", "", false);
+    presence(&ada, "efe@localhost", 3);
+    presence(&efe, "ada@localhost", 3);
+
+    ada.send(Cmd::Person(j("efe"), "Efe".into()));
+    contact(&other, "efe@localhost", "Efe", false);
+    drop(efe);
+    presence(&ada, "efe@localhost", 0);
+
+    // Geri çevrilen istek kapanır ve yeniden açılışta sorulmaz.
+    let can = secure("can", &dir.path().join("can"));
+    ada.send(Cmd::Person(j("can"), String::new()));
+    asked(&can, true);
+    can.send(Cmd::Answer(j("ada"), false));
+    asked(&can, false);
+
+    ada.send(Cmd::Unlist(j("efe")));
+    for user in [&ada, &other] {
+        user.wait("çıkarma", |u| {
+            matches!(u, Update::Unlisted(i) if i == "efe@localhost").then_some(())
+        });
+    }
 }

@@ -23,6 +23,8 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 ## Sohbet ederken
 
 - **Taslaklarını kaybetmeden sohbet değiştir.** Birine cevap yazarken başka bir konuşmaya geçersen dönünce yazdığını bulursun.
+- **Geçmişin hep yanında.** Mesajların cihazında şifreli saklanır, internet yokken de açılır. Eski bir mesajı arayıp bulur, yedeğini alırsın.
+- **Kişilerini yönet.** Kişi ekle, gelen isteği kabul et veya geri çevir, adını değiştir, kimin çevrimiçi olduğunu gör.
 - **Yeni mesajları listeden takip et.** Son mesajı, saatini ve okunmamış mesaj sayısını bir arada gör.
 - **Uçtan uca şifreli yazış.** Karşı tarafın uygulaması OMEMO destekliyorsa mesajların, fotoğrafların, dosyaların ve sesli mesajların yalnız ikinizin cihazlarında açılır.
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
@@ -42,7 +44,31 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 
 1. **Turna’yı kur.** Linux x86_64 arşivini boş bir klasöre çıkar. O klasörde terminal açıp `./install.sh` çalıştır ve uygulama menüsünden **Turna**’yı aç. Android 8 ve üzeri ARM64 telefonlarda APK’yı indirip aç ve kurulumu onayla.
 2. **Giriş yap veya hesap aç.** Hesabın yoksa **Yeni hesap aç**’a dokun, sunucunu seç, bir ad ve parola belirle. Hesabın varsa adresini (`ad@ornek.org`) ve parolanı gir. Hesabın jabber.de, uuxo.net veya movim.eu’daysa sunucuyu seçip yalnız adını yazman yeterli.
-3. **Bir kişi seç.** Listede yoksa adres alanına tam XMPP adresini yazıp **Sohbet aç**’a bas. Mesajını **Gönder** veya Enter ile yolla.
+3. **Bir kişi seç.** **Kişiler**’e geç. Listede yoksa tam XMPP adresini yazıp **Kişilere ekle**’ye veya doğrudan **Sohbet aç**’a bas. Mesajını **Gönder** veya Enter ile yolla.
+
+## Kişiler
+
+- **Ekle.** Adresini yazıp **Kişilere ekle**’ye bas. Karşı taraf onaylayana kadar “Onay bekleniyor” yazar. Onaylayınca birbirinizin çevrimiçi olduğunu görürsünüz.
+- **İstekleri yanıtla.** Seni eklemek isteyenler listenin başında çıkar, **Kabul et** veya **Geri çevir**’i seç.
+- **Adını değiştir veya çıkar.** Sohbetin üstündeki bilgi düğmesine dokun. Liste hesabında durur, diğer cihazların da aynısını görür.
+
+Yeşil nokta çevrimiçi, turuncu nokta uzakta demektir.
+
+## Sohbet geçmişi ve yedek
+
+Mesajlar bu cihazda, anahtarı parola anahtarlığında (Android’de Keystore korumasında) duran şifreli bir dosyada saklanır. Turna açılınca sohbetlerin bağlantı kurulmadan görünür, sonra yalnız kaçırdıkların iner.
+
+- **Ara.** **Sohbetler**’deki kutuya yaz, sonuca dokununca o mesaja gidersin. Yalnız bu cihazda saklanan mesajlarda aranır.
+- **Süreyi seç.** **Ayarlar**’da süresiz, 1 yıl veya 1 ay. Süresi dolan mesajlar yalnız bu cihazdan silinir.
+- **Bir sohbetin geçmişini sil.** Bilgi düğmesindeki **Geçmişi sil** yalnız bu cihazı etkiler. Gruptan ayrılınca da o grubun bu cihazdaki geçmişi silinir.
+- **Fotoğraflar.** Açtıkların da şifreli saklanır. Toplam 500 MB’ı aşınca en uzun süredir bakmadıkların silinir, sunucuda duruyorsa yeniden iner.
+
+**Yedek al**, mesajlarını belirlediğin parolayla şifreleyip İndirilenler’e `.yedek` dosyası olarak yazar. **Yedekten yükle** onları aynı hesapla girdiğin başka bir cihaza taşır, oradakileri silmez. Yeni cihazda açılamayan eski şifreli mesajlar da böylece okunur.
+
+- Parolayı unutursan yedek açılamaz.
+- Fotoğraflar, dosyalar, hesap parolan ve şifreleme anahtarların yedeğe girmez.
+- **Benden sil** ile sildiğin mesaj yedekten geri gelmez. **Geçmişi sil** ile temizlediğin sohbet gelir.
+- Yedek kendiliğinden alınmaz, sunucuya da gönderilmez.
 
 ## Gruplar
 
@@ -58,7 +84,7 @@ Turna, Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu (XEP-0384,
 - Sohbetin üstündeki **kilit** durumu gösterir. Dokununca şifrelemeyi açıp kapatır, cihazların parmak izlerini görürsün.
 - Şifreleme açıkken anahtar bulunamazsa Turna mesajı şifresiz göndermez, metni sana geri verir. Şifreli sohbetteki şifresiz mesajlar **şifresiz** diye işaretlenir.
 - Yeni cihazlara ilk görüldüklerinde güvenilir. Emin olmak için parmak izlerini karşılaştırıp **Doğrula**’ya bas. Birini doğruladıktan sonra o kişinin yeni cihazları onayını bekler.
-- Yeni giriş yaptığın cihaz, girişten önceki şifreli mesajları açamaz. OMEMO böyle çalışır.
+- Yeni giriş yaptığın cihaz, girişten önceki şifreli mesajları açamaz. OMEMO böyle çalışır. Onları [yedekle](#sohbet-geçmişi-ve-yedek) taşıyabilirsin.
 
 **Neyi korumaz?** Sunucun kiminle, ne zaman ve ne kadar yazıştığını, grup adını ve üyelerini görür. Ayrıca şifrelemenin dayandığı [`rusty-ratchet`](https://crates.io/crates/rusty-ratchet) kitaplığı bağımsız bir güvenlik denetiminden geçmedi. Hayati gizlilik gerekiyorsa denetlenmiş bir uygulama kullan.
 
@@ -141,9 +167,11 @@ Paylaşılan bir cihazda işin bittiğinde **Ayarlar**’dan **Çıkış**’a b
 
 ## Mesajların nerede kalır?
 
-Geçmişin sunucundaki arşivden gelir, ne kadar saklanacağını sunucun belirler. Sunucun arşiv tutmuyorsa **uygulama tamamen kapandığında eski mesajlar görünmez.** Taslaklar her durumda silinir.
+Cihazında, **Ayarlar**’da seçtiğin süre boyunca şifreli olarak ([ayrıntılar](#sohbet-geçmişi-ve-yedek)). Dosyada mesajların zamanı ve sırası dışındaki bilgiler şifrelidir. Taslaklar saklanmaz.
 
-Şifreli bir mesaj yalnız bir kez çözülebilir. Bu yüzden Turna son 5000 şifreli mesajın metnini ve şifreleme anahtarlarını cihazında, anahtarı parola anahtarlığında (Android’de Keystore korumasında) duran şifreli bir dosyada tutar. Şifresiz mesajlar cihaza yazılmaz. **Çıkış** bu dosyayı siler ve cihazını hesabının listesinden kaldırır. Eski şifreli mesajlar bu cihazda bir daha okunamaz.
+Sunucun da bir kopyayı kendi belirlediği süre boyunca arşivinde tutabilir. Yeni bir cihazda ilk geçmiş oradan gelir.
+
+**Çıkış** geçmişi, fotoğrafları ve şifreleme anahtarlarını bu cihazdan siler ve cihazını hesabının listesinden kaldırır. Saklamak istiyorsan önce yedek al.
 
 Gönderdiğin fotoğraf, dosya ve sesli mesaj sunucunun dosya alanına yüklenir. Şifreli sohbette dosya da şifrelidir, sunucu içeriğini göremez. Şifresiz sohbette bağlantısını bilen herkes dosyayı açabilir.
 

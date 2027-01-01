@@ -12,7 +12,7 @@ use rusty_ratchet::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Write,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -49,7 +49,7 @@ struct Keys {
     chats: HashMap<String, bool>,
     /// Kullanıcının bu cihazdan sildiği mesajlar. Arşivden gelince gösterilmez.
     #[serde(default)]
-    hidden: std::collections::HashSet<String>,
+    hidden: HashSet<String>,
 }
 /// Bir cihazın anahtarı ve ona güvenilip güvenilmediği.
 pub struct Known {
@@ -92,10 +92,10 @@ pub fn unhex(text: &str) -> Result<Vec<u8>> {
         .map(|i| Ok(u8::from_str_radix(&text[i..i + 2], 16)?))
         .collect()
 }
-fn bytes<const N: usize>() -> [u8; N] {
+pub fn bytes<const N: usize>() -> [u8; N] {
     rand::rng().random()
 }
-fn seal(key: &LessSafeKey, nonce: [u8; 12], aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+pub fn seal(key: &LessSafeKey, nonce: [u8; 12], aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let mut out = data.to_vec();
     key.seal_in_place_append_tag(
         Nonce::assume_unique_for_key(nonce),
@@ -105,7 +105,7 @@ fn seal(key: &LessSafeKey, nonce: [u8; 12], aad: &[u8], data: &[u8]) -> Result<V
     .map_err(|_| "Şifrelenemedi")?;
     Ok(out)
 }
-fn unseal(key: &LessSafeKey, nonce: &[u8], aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+pub fn unseal(key: &LessSafeKey, nonce: &[u8], aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "IV uzunluğu geçersiz")?;
     let mut out = data.to_vec();
     let len = key
@@ -115,7 +115,7 @@ fn unseal(key: &LessSafeKey, nonce: &[u8], aad: &[u8], data: &[u8]) -> Result<Ve
     out.truncate(len);
     Ok(out)
 }
-fn cipher(algorithm: &'static aead::Algorithm, key: &[u8]) -> Result<LessSafeKey> {
+pub fn cipher(algorithm: &'static aead::Algorithm, key: &[u8]) -> Result<LessSafeKey> {
     let key = UnboundKey::new(algorithm, key).map_err(|_| "Anahtar uzunluğu geçersiz")?;
     Ok(LessSafeKey::new(key))
 }
@@ -296,6 +296,7 @@ pub fn wipe(dir: &Path) {
             .extension()
             .is_some_and(|e| e == "omemo" || e == "texts")
         {
+            crate::store::wipe(&path);
             let _ = std::fs::remove_file(path);
         }
     }
@@ -365,6 +366,11 @@ impl Vault {
     pub fn destroy(&self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("texts"));
+        crate::store::wipe(&self.path);
+    }
+    /// Hesabın kasa dosyası. Geçmiş ve fotoğraflar yanında durur.
+    pub fn place(&self) -> &Path {
+        &self.path
     }
     /// Saklanan metinler sırayla ve dosyanın sonunun sağlam olup olmadığı.
     fn read_texts(&self) -> Result<(Vec<(String, String)>, bool)> {
@@ -406,18 +412,22 @@ impl Vault {
         self.texts = list.into_iter().collect();
         Ok(())
     }
-    /// Silinen mesajın metnini diskten de çıkarır. Boş kayıt, yeniden çözülmeye
+    /// Silinen mesajların metnini diskten de çıkarır. Boş kayıt, yeniden çözülmeye
     /// çalışılmasını önler.
-    pub fn forget(&mut self, id: &str) -> Result<()> {
-        if self.texts.get(id).is_none_or(String::is_empty) {
+    pub fn forget(&mut self, ids: &[String]) -> Result<()> {
+        let known = |id: &&String| self.texts.get(*id).is_some_and(|t| !t.is_empty());
+        let ids = ids.iter().filter(known).collect::<HashSet<_>>();
+        if ids.is_empty() {
             return Ok(());
         }
         let (mut list, _) = self.read_texts()?;
-        for (_, text) in list.iter_mut().filter(|(known, _)| known == id) {
+        for (_, text) in list.iter_mut().filter(|(known, _)| ids.contains(known)) {
             text.clear();
         }
         self.write_texts(&list)?;
-        self.texts.insert(id.into(), String::new());
+        for id in ids {
+            self.texts.insert(id.clone(), String::new());
+        }
         Ok(())
     }
     pub fn hide(&mut self, token: String) -> Result<()> {
@@ -703,7 +713,7 @@ mod tests {
         }
 
         // Silinen metin diskte kalmaz, gizlenen mesaj hatırlanır.
-        efe.forget(&message_id(&first)).unwrap();
+        efe.forget(&[message_id(&first)]).unwrap();
         efe.hide("ada@x/1".into()).unwrap();
         drop(efe);
         let mut efe = Vault::open(&b, "efe@x", &[2; 32]).unwrap();

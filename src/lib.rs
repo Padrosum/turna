@@ -2,9 +2,11 @@
 mod installer;
 mod net;
 mod omemo;
+mod people;
 mod photo;
 mod session;
 mod shared;
+mod store;
 #[cfg_attr(target_os = "android", path = "android.rs")]
 #[cfg_attr(not(target_os = "android"), path = "desktop.rs")]
 mod system;
@@ -16,7 +18,7 @@ use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Reaction, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -29,12 +31,20 @@ struct Chat {
     read: i64,
     /// Sunucuda daha eski mesaj var mı. Henüz sorulmadıysa boş.
     more: Option<bool>,
+    /// Bu cihazda ekranda olmayan daha eski mesaj var.
+    kept: bool,
     loading: bool,
     lines: Vec<Line>,
     draft: String,
     group: bool,
     joined: bool,
     members: usize,
+    /// Kişi listesinde, onayımızı bekliyor, onayını bekliyoruz.
+    listed: bool,
+    asked: bool,
+    waiting: bool,
+    /// 0 çevrimdışı veya bilinmiyor, 3 çevrimiçi.
+    presence: u8,
     /// Şu an yazanlar ve son haberleri.
     typing: Vec<(String, std::time::Instant)>,
 }
@@ -55,11 +65,17 @@ impl Chat {
             self.name.clone()
         }
     }
+    fn initial(&self) -> String {
+        let first = self.title().chars().next().unwrap_or('?');
+        first.to_uppercase().to_string()
+    }
     fn detail(&self) -> String {
         if let Some(typers) = self.typers() {
             typers
         } else if self.group && self.joined {
             format!("{} kişi · {}", self.members, self.id)
+        } else if let Some(state) = self.state() {
+            format!("{state} · {}", self.id)
         } else {
             self.id.clone()
         }
@@ -90,13 +106,8 @@ impl Chat {
         let preview = self.typers().unwrap_or(preview);
         Peer {
             id: self.id.clone().into(),
-            initial: title
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string()
-                .into(),
+            initial: self.initial().into(),
+            online: self.presence as i32,
             title: title.into(),
             preview: preview.into(),
             badge: match self.unread() {
@@ -208,6 +219,11 @@ struct State {
     guests: Vec<String>,
     /// Yazdığımızın bildirildiği sohbet ve son tuşun zamanı.
     composing: Option<(String, std::time::Instant)>,
+    /// Mesajlarda aramanın sonuçları ve sohbette açılacak olan.
+    hits: Vec<net::Hit>,
+    seek: Option<(String, i32)>,
+    /// Geri yüklenmek üzere seçilen yedek.
+    backup: Vec<u8>,
     /// Düzenlemeden önceki taslak.
     kept: String,
     out: Option<tokio::sync::mpsc::Sender<Cmd>>,
@@ -223,6 +239,7 @@ impl State {
         &mut self,
         login: &session::Login,
         patient: bool,
+        saved: bool,
         create: bool,
         dir: Option<std::path::PathBuf>,
     ) -> bool {
@@ -246,17 +263,16 @@ impl State {
         self.out = Some(out);
         self.updates = Some(updates);
         self.stop = Some(stop);
-        net::launch(
+        let start = net::Start {
             jid,
-            login.password.clone(),
-            login.server.clone(),
+            password: login.password.clone(),
+            server: login.server.clone(),
             patient,
+            saved,
             create,
-            dir.zip(login.secret()),
-            rx,
-            tx,
-            cancel,
-        );
+            vault: dir.zip(login.secret()),
+        };
+        net::launch(start, rx, tx, cancel);
         true
     }
     fn send(&self, w: &Turna, cmd: Cmd) -> bool {
@@ -379,12 +395,14 @@ impl State {
         self.voice.show(w);
         self.pulse(w);
         w.set_linked(self.linked);
-        w.set_people(model(self.chats.iter().map(Chat::peer).collect()));
+        self.show_lists(w);
+        self.show_person(w);
         if let Some(c) = self.chats.iter().find(|c| c.id == active.as_str()) {
             w.set_person(c.title().into());
             w.set_detail(c.detail().into());
             w.set_group(c.group);
-            w.set_joined(!c.group || c.joined);
+            // Bağlanırken gruplara kendiliğinden girilir, düğme o arada çıkmasın.
+            w.set_joined(!c.group || c.joined || !self.linked);
             w.set_older(self.more(c));
             w.set_loading(c.loading);
             w.set_archive(self.archive);
@@ -411,16 +429,18 @@ impl State {
                 w.set_bottom(w.get_bottom().wrapping_add(1));
                 self.shown = shown;
             }
+            self.seek_to(w);
         }
     }
     fn more(&self, c: &Chat) -> bool {
-        c.more.unwrap_or(self.archive && (c.group || self.deeper)) && c.lines.len() < 1900
+        let server = || c.more.unwrap_or(self.archive && (c.group || self.deeper));
+        (c.kept || (self.linked && server())) && c.lines.len() < 1900
     }
     fn older(&mut self, id: &str) {
         let Some(c) = self.chats.iter().find(|c| c.id == id) else {
             return;
         };
-        if c.loading || !self.linked || !self.more(c) {
+        if c.loading || !self.more(c) {
             return;
         }
         let sent = self
@@ -431,7 +451,7 @@ impl State {
     }
     /// Kişi listesi ve elle eklenen davetliler.
     fn show_guests(&self, w: &Turna) {
-        let known = self.chats.iter().filter(|c| !c.group);
+        let known = self.chats.iter().filter(|c| !c.group && !c.asked);
         let mut list = known.map(|c| (c.id.clone(), c.title())).collect::<Vec<_>>();
         for id in &self.guests {
             if !list.iter().any(|(known, _)| known == id) {
@@ -459,6 +479,8 @@ impl State {
             }
         }
         w.set_info("".into());
+        w.set_seek(0);
+        self.seek = None;
         w.set_inviting(false);
         w.set_leaving(false);
         w.set_picking(false);
@@ -484,9 +506,11 @@ impl State {
             let _ = out.try_send(Cmd::Peek(j));
         }
         w.set_target("".into());
+        w.set_target_heard("".into());
         w.set_active(key.as_str().into());
         shared::set_chat(&key);
         system::clear(&key);
+        self.recall_photos(&key);
         self.refresh(w);
     }
     fn clear(&mut self, w: &Turna) {
@@ -518,8 +542,17 @@ impl State {
         w.set_active("".into());
         w.set_info("".into());
         w.set_target("".into());
+        w.set_target_heard("".into());
         w.set_draft("".into());
         w.set_person("".into());
+        w.set_query("".into());
+        w.set_query_heard("".into());
+        w.set_tab(0);
+        w.set_backup_busy(false);
+        w.set_backup_password("".into());
+        w.set_backup_again("".into());
+        w.set_friends(Default::default());
+        w.set_hits(Default::default());
         w.set_people(Default::default());
         w.set_lines(Default::default());
     }
@@ -584,7 +617,7 @@ impl State {
     }
     fn update(&mut self, w: &Turna, u: Update) {
         match u {
-            Update::Online => {
+            Update::Online | Update::Opened => {
                 w.set_busy(false);
                 w.set_online(true);
             }
@@ -595,6 +628,7 @@ impl State {
                     for c in &mut self.chats {
                         c.loading = false;
                         c.typing.clear();
+                        c.presence = 0;
                     }
                 }
             }
@@ -619,7 +653,38 @@ impl State {
                 }
                 self.chats.retain(|c| c.id != id);
             }
-            Update::Contact(id, name) => self.chat(&id).name = name,
+            Update::Contact(id, name, waiting) => {
+                let c = self.chat(&id);
+                (c.name, c.listed, c.waiting) = (name, true, waiting);
+            }
+            Update::Unlisted(id) => {
+                let c = self.chat(&id);
+                (c.listed, c.waiting, c.presence) = (false, false, 0);
+                c.name.clear();
+            }
+            Update::Asked(id, on) => self.chat(&id).asked = on,
+            Update::Presence(id, state) => self.chat(&id).presence = state,
+            Update::Past(id, lines, more) => {
+                self.past(&id, lines, more);
+                if w.get_active() == id.as_str() {
+                    self.recall_photos(&id);
+                }
+            }
+            Update::Found(query, hits) => self.found(w, &query, hits),
+            Update::Cleared(id) => self.clear_lines(&id),
+            Update::Pruned(until) => {
+                for c in &mut self.chats {
+                    c.lines.retain(|l| l.at >= until);
+                }
+            }
+            Update::Keeping(days) => self.keeping(w, days),
+            Update::Backup(data) => self.backup_event(w, data),
+            Update::Reset => {
+                for c in &mut self.chats {
+                    c.lines.clear();
+                }
+            }
+            Update::Restored(result) => self.restored(w, result),
             Update::Group(id, name, members) => {
                 let c = self.chat(&id);
                 c.group = true;
@@ -801,7 +866,7 @@ fn resume(context: &system::Context) -> bool {
         login.key.clear();
     }
     let mut state = State::default();
-    let started = state.connect(&login, true, false, session::dir(context));
+    let started = state.connect(&login, true, true, false, session::dir(context));
     if started {
         parked.state = Some(state);
     }
@@ -927,8 +992,15 @@ pub fn run(platform: update::Platform) {
         w.set_busy(true);
         w.set_info("".into());
         w.set_password("".into());
-        s.connect(&login, false, create, session::dir(&context));
-        if !std::mem::take(&mut s.restoring) || fresh {
+        let saved = std::mem::take(&mut s.restoring);
+        s.connect(
+            &login,
+            false,
+            saved && !fresh,
+            create,
+            session::dir(&context),
+        );
+        if !saved || fresh {
             s.pending = Some(login);
         }
     });
@@ -1005,6 +1077,7 @@ pub fn run(platform: update::Platform) {
             w.set_info("Grup adresini veya yeni grubun adını yaz.".into());
         } else if s.borrow().send(&w, Cmd::Join(target.trim().into())) {
             w.set_target("".into());
+            w.set_target_heard("".into());
         }
     });
     let ui = callback();
@@ -1187,6 +1260,7 @@ pub fn run(platform: update::Platform) {
         };
         s.borrow().send(&w, Cmd::Trust(print.into(), trust));
     });
+    people::setup(&w, &state, &platform);
     let ui = callback();
     w.on_load_older(move || {
         let (w, s) = ui();
@@ -1268,11 +1342,13 @@ pub fn run(platform: update::Platform) {
         while let Some(rx) = s.updates.as_ref() {
             match rx.try_recv() {
                 Ok(u) => {
-                    if matches!(u, Update::Online) {
-                        if let Some(login) = s.pending.take() {
-                            let _ = store.send(session::Request::Save(login));
-                        }
-                        #[cfg(target_os = "android")]
+                    if matches!(u, Update::Online)
+                        && let Some(login) = s.pending.take()
+                    {
+                        let _ = store.send(session::Request::Save(login));
+                    }
+                    #[cfg(target_os = "android")]
+                    if matches!(u, Update::Online | Update::Opened) {
                         system::link(&context, true);
                     }
                     s.update(&w, u);
@@ -1305,6 +1381,11 @@ pub fn run(platform: update::Platform) {
                 }
                 Signal::Photo(Err(message)) => w.set_info(message.into()),
                 Signal::Audio(audio) => s.audio(&w, audio),
+                Signal::BackupSaved(name) => s.backup_saved(&w, name),
+                Signal::File(Ok((name, data))) if s.photo_for == people::BACKUP => {
+                    s.photo_for.clear();
+                    s.backup_picked(&w, name, data);
+                }
                 Signal::File(Ok((name, data))) => {
                     let to = address(&std::mem::take(&mut s.photo_for));
                     if let Some(to) = to
@@ -1526,7 +1607,7 @@ fn preview(w: &Turna, s: &mut State) {
             ("ada", "Ada Yılmaz", "Göl kenarında buluşalım mı?"),
         ] {
             let jid = format!("{id}@example.org");
-            s.update(w, Update::Contact(jid.clone(), name.into()));
+            s.update(w, Update::Contact(jid.clone(), name.into(), false));
             s.update(w, line(&jid, "", msg, false));
         }
         let ada = "ada@example.org";
@@ -1626,7 +1707,39 @@ fn preview(w: &Turna, s: &mut State) {
         if let Some((_, accent)) = mode.split_once("accent") {
             theme.set_accent(accent[..1].parse().unwrap());
         }
-        for page in ["settings", "newgroup", "keys"] {
+        if mode.contains("people") {
+            for (id, name) in [("can", "Can"), ("zeynep", "Zeynep Ağabeyoğlu")] {
+                let id = format!("{id}@example.org");
+                s.update(w, Update::Contact(id, name.into(), name == "Can"));
+            }
+            s.update(w, Update::Presence(ada.into(), 3));
+            s.update(w, Update::Presence("efe@example.org".into(), 2));
+            s.update(w, Update::Asked("mert@jabber.de".into(), true));
+            w.set_tab(1);
+            if mode.contains("add") {
+                w.set_target("mert@jabber.de".into());
+                w.set_target_heard("mert@jabber.de".into());
+            }
+            s.refresh(w);
+        }
+        if mode.contains("find") {
+            w.set_query("göl".into());
+            w.set_query_heard("göl".into());
+            w.set_searched(true);
+            let uid = s.chat(ada).lines[0].uid;
+            s.hits = vec![net::Hit {
+                chat: ada.into(),
+                uid,
+                who: String::new(),
+                text: "Göl kenarında buluşalım mı?".into(),
+                time: "18:04".into(),
+            }];
+            s.seek = Some((ada.into(), uid));
+            s.refresh(w);
+        }
+        for page in [
+            "settings", "newgroup", "keys", "backup", "restore", "person",
+        ] {
             if mode.contains(page) {
                 w.set_page(page.trim_start_matches("new").into());
             }
