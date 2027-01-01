@@ -1,8 +1,16 @@
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder};
+use image::{
+    DynamicImage, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
+};
 use std::{io::Cursor, time::Duration};
 use tokio_xmpp::parsers::http_upload::SlotResult;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub type Pixels = slint::SharedPixelBuffer<slint::Rgb8Pixel>;
+/// Yuvarlak kesilmiş profil fotoğrafı.
+pub type Face = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+/// Yayımlanan profil fotoğrafının kenarı ve ekranda tutulan hâli.
+pub const FACE: u32 = 192;
+const ROUND: u32 = 144;
 
 const SENT: u32 = 1920;
 const SHOWN: u32 = 1280;
@@ -12,11 +20,15 @@ const SEALED: &str = "aesgcm://";
 const SECURE: bool = !cfg!(feature = "tls-test");
 
 fn decode(data: &[u8]) -> Result<DynamicImage> {
+    decode_within(data, 16384, 400)
+}
+/// Kenarı ve açılınca kaplayacağı yer (MB) sınırlı görsel.
+fn decode_within(data: &[u8], side: u32, size: u64) -> Result<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut limits = Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(400 * 1024 * 1024);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(size * 1024 * 1024);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation()?;
@@ -52,6 +64,26 @@ pub fn prepare(data: &[u8]) -> Result<(Vec<u8>, Pixels)> {
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&rgb)?;
     Ok((jpeg, pixels(rgb.into())))
+}
+/// Kendi profil fotoğrafımız: ortadan kare, küçük ve gizli bilgisiz.
+pub fn portrait(data: &[u8]) -> Result<Vec<u8>> {
+    let square = decode(data)?.resize_to_fill(FACE, FACE, FilterType::Lanczos3);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 88).encode_image(&flatten(square))?;
+    Ok(jpeg)
+}
+/// Başkasından gelen profil fotoğrafı. Kenarları yumuşak bir daireye kesilir.
+pub fn face(data: &[u8]) -> Result<Face> {
+    let square = decode_within(data, 2048, 32)?;
+    let rgb = flatten(square.resize_to_fill(ROUND, ROUND, FilterType::Triangle));
+    let middle = ROUND as f32 / 2.;
+    let round = image::RgbaImage::from_fn(ROUND, ROUND, |x, y| {
+        let far = (x as f32 + 0.5 - middle).hypot(y as f32 + 0.5 - middle);
+        let [r, g, b] = rgb.get_pixel(x, y).0;
+        let alpha = (middle - far).clamp(0., 1.) * 255.;
+        image::Rgba([r, g, b, alpha as u8])
+    });
+    Ok(Face::clone_from_slice(round.as_raw(), ROUND, ROUND))
 }
 const PICTURES: [&str; 5] = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
 const SOUNDS: [&str; 8] = [

@@ -8,7 +8,8 @@ mod session;
 mod shared;
 mod store;
 #[cfg_attr(target_os = "android", path = "android.rs")]
-#[cfg_attr(not(target_os = "android"), path = "desktop.rs")]
+#[cfg_attr(target_os = "linux", path = "desktop.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 mod system;
 mod talk;
 mod update;
@@ -18,7 +19,7 @@ use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Mate, Match, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -43,6 +44,12 @@ struct Chat {
     listed: bool,
     asked: bool,
     waiting: bool,
+    blocked: bool,
+    pinned: bool,
+    face: Option<photo::Face>,
+    /// Grubun üyeleri ve bizim yetkimiz.
+    crew: Vec<net::Mate>,
+    rank: u8,
     /// 0 çevrimdışı veya bilinmiyor, 3 çevrimiçi.
     presence: u8,
     /// Şu an yazanlar ve son haberleri.
@@ -66,8 +73,7 @@ impl Chat {
         }
     }
     fn initial(&self) -> String {
-        let first = self.title().chars().next().unwrap_or('?');
-        first.to_uppercase().to_string()
+        people::initial(&self.title())
     }
     fn detail(&self) -> String {
         if let Some(typers) = self.typers() {
@@ -120,6 +126,8 @@ impl Chat {
                 .map(|l| l.time.as_str().into())
                 .unwrap_or_default(),
             group: self.group,
+            face: people::image(&self.face),
+            pinned: self.pinned,
         }
     }
 }
@@ -232,6 +240,8 @@ struct State {
     backup: Vec<u8>,
     /// Düzenlemeden önceki taslak.
     kept: String,
+    /// Kendi profil fotoğrafımız.
+    face: Option<photo::Face>,
     out: Option<tokio::sync::mpsc::Sender<Cmd>>,
     updates: Option<Receiver<Update>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -403,6 +413,7 @@ impl State {
         w.set_linked(self.linked);
         self.show_lists(w);
         self.show_person(w);
+        self.show_me(w);
         if let Some(c) = self.chats.iter().find(|c| c.id == active.as_str()) {
             w.set_person(c.title().into());
             w.set_detail(c.detail().into());
@@ -457,7 +468,10 @@ impl State {
     }
     /// Kişi listesi ve elle eklenen davetliler.
     fn show_guests(&self, w: &Turna) {
-        let known = self.chats.iter().filter(|c| !c.group && !c.asked);
+        let known = self
+            .chats
+            .iter()
+            .filter(|c| !c.group && !c.asked && !c.blocked && c.id != self.account);
         let mut list = known.map(|c| (c.id.clone(), c.title())).collect::<Vec<_>>();
         for id in &self.guests {
             if !list.iter().any(|(known, _)| known == id) {
@@ -669,6 +683,24 @@ impl State {
                 c.name.clear();
             }
             Update::Asked(id, on) => self.chat(&id).asked = on,
+            Update::Blocked(id, on) => {
+                let c = self.chat(&id);
+                c.blocked = on;
+                if on {
+                    c.presence = 0;
+                    c.typing.clear();
+                }
+            }
+            Update::Pinned(id, on) => {
+                self.chat(&id).pinned = on;
+                self.chats.sort_by_key(Chat::place);
+            }
+            Update::Face(id, face) if id == self.account => self.face = face,
+            Update::Face(id, face) => self.chat(&id).face = face,
+            Update::Crew(id, rank, crew) => {
+                let c = self.chat(&id);
+                (c.rank, c.crew) = (rank, crew);
+            }
             Update::Presence(id, state) => self.chat(&id).presence = state,
             Update::Past(id, lines, more) => {
                 self.past(&id, lines, more);
@@ -705,6 +737,10 @@ impl State {
                 let c = self.chat(&id);
                 c.group = true;
                 c.joined = joined;
+                if !joined {
+                    c.crew.clear();
+                    c.rank = 0;
+                }
                 if open {
                     self.select(w, &id);
                 }
@@ -829,7 +865,7 @@ impl State {
         if c.lines.len() > 2000 {
             c.lines.remove(0);
         }
-        self.chats.sort_by_key(|c| std::cmp::Reverse(c.last()));
+        self.chats.sort_by_key(Chat::place);
     }
 }
 
@@ -882,7 +918,7 @@ fn resume(context: &system::Context) -> bool {
 pub fn run(platform: update::Platform) {
     #[allow(deprecated)]
     let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     {
         if std::env::args().any(|s| matches!(s.as_str(), "--check-update" | "--verify-release")) {
             if let Err(e) = update::cli() {
@@ -894,11 +930,20 @@ pub fn run(platform: update::Platform) {
         if !cfg!(feature = "preview") && system::already_running() {
             return;
         }
+        #[cfg(windows)]
+        update::sweep();
     }
     let w = Turna::new().unwrap();
     color_emoji();
-    #[cfg(target_os = "linux")]
-    w.global::<Theme>().set_emoji("Noto Color Emoji".into());
+    #[cfg(not(target_os = "android"))]
+    w.global::<Theme>().set_emoji(
+        if cfg!(windows) {
+            "Segoe UI Emoji"
+        } else {
+            "Noto Color Emoji"
+        }
+        .into(),
+    );
     #[cfg(target_os = "android")]
     let mut state = {
         let mut parked = PARKED.lock().unwrap();
@@ -1379,7 +1424,7 @@ pub fn run(platform: update::Platform) {
         for signal in shared::signals() {
             match signal {
                 Signal::Open(id) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "android"))]
                     show(&w);
                     if !id.is_empty() && w.get_online() {
                         s.select(&w, &id);
@@ -1387,6 +1432,10 @@ pub fn run(platform: update::Platform) {
                 }
                 Signal::Photo(Ok(data)) => {
                     let to: String = std::mem::take(&mut s.photo_for);
+                    if to == people::FACE {
+                        s.send(&w, Cmd::Face(Some(data)));
+                        continue;
+                    }
                     let to = address(&to);
                     if let Some(to) = to
                         && s.send(&w, Cmd::Photo(to, data))
@@ -1422,7 +1471,7 @@ pub fn run(platform: update::Platform) {
                         dirty = true;
                     }
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "android"))]
                 Signal::Quit => {
                     let _ = slint::quit_event_loop();
                 }
@@ -1443,7 +1492,7 @@ pub fn run(platform: update::Platform) {
     shared::wake();
     #[cfg(feature = "preview")]
     preview(&w, &mut state.borrow_mut());
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     let result = desktop(&w);
     #[cfg(target_os = "android")]
     let result = w.run();
@@ -1529,14 +1578,14 @@ fn color_emoji() {
         }
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 fn show(w: &Turna) {
     use slint::winit_030::WinitWindowAccessor;
     let _ = w.show();
     w.window().with_winit_window(|window| window.focus_window());
 }
 /// Oturum açıkken pencereyi kapatmak Turna'yı tepside çalışır bırakır.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 fn desktop(w: &Turna) -> Result<(), slint::PlatformError> {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     w.set_desktop(true);
@@ -1671,6 +1720,46 @@ fn preview(w: &Turna, s: &mut State) {
                 Some(Pixels::clone_from_slice(sky.as_raw(), 1200, 800)),
             ),
         );
+        let tint = |r: u8, g: u8, b: u8| {
+            let picture = image::RgbImage::from_fn(300, 300, |x, y| {
+                let head = (x as f32 - 150.).hypot(y as f32 - 120.) < 55.;
+                let body = (x as f32 - 150.).hypot((y as f32 - 300.) * 0.9) < 105.;
+                let far = (y / 5) as u8;
+                if head {
+                    image::Rgb([244, 205, 172])
+                } else if body {
+                    image::Rgb([r, g, b])
+                } else {
+                    image::Rgb([b.saturating_add(70 - far / 2), 196 - far, 205 - far])
+                }
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            photo::face(&png.into_inner()).ok()
+        };
+        s.account = "deniz@example.org".into();
+        s.update(w, Update::Face(ada.into(), tint(178, 72, 44)));
+        s.update(
+            w,
+            Update::Face("defne@example.org".into(), tint(52, 92, 70)),
+        );
+        s.update(w, Update::Face(s.account.clone(), tint(40, 70, 110)));
+        let crew = [
+            ("deniz", "Deniz", 3, true),
+            ("ada", "Ada Yılmaz", 2, true),
+            ("defne", "Defne", 1, false),
+            ("efe", "Efe", 1, true),
+        ];
+        let crew = crew.map(|(id, name, rank, here)| net::Mate {
+            jid: format!("{id}@example.org"),
+            name: name.into(),
+            rank,
+            here,
+            me: rank == 3,
+        });
+        s.update(w, Update::Crew(room.into(), 3, crew.into()));
+        s.update(w, Update::Blocked(ada.into(), mode.contains("block")));
+        s.update(w, Update::Pinned("defne@example.org".into(), true));
         s.archive = true;
         s.deeper = true;
         s.select(w, if mode.contains("group") { room } else { ada });
@@ -1766,6 +1855,15 @@ fn preview(w: &Turna, s: &mut State) {
                 w.set_page(page.trim_start_matches("new").into());
             }
         }
+        w.set_contact_name(s.chat(w.get_active().as_str()).name.clone().into());
+        if mode.contains("mate") {
+            // Sayfa açılırken seçim temizlenir.
+            let weak = w.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+                weak.unwrap().set_mate("ada@example.org".into());
+            });
+        }
+        s.show_person(w);
         s.guests = vec![ada.into(), "can@example.org".into()];
         s.show_guests(w);
         w.set_group_name("Hafta sonu gezisi".into());

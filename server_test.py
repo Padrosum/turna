@@ -10,7 +10,7 @@ from pathlib import Path
 
 IMAGE = 'turna-prosody-test'
 PEER = 'turna-omemo-peer'
-TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts']
+TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups']
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -46,7 +46,7 @@ def session(test=None):
     interfaces = {{ "*" }}
     http_interfaces = {{ "*" }}
     http_default_host = "upload.localhost"
-    modules_enabled = {{ "roster", "saslauth", "tls", "disco", "ping", "pep", "bookmarks", "offline", "smacks", "carbons", "mam", "presence", "message", "iq", "register_ibr" }}
+    modules_enabled = {{ "roster", "saslauth", "tls", "disco", "ping", "pep", "blocklist", "bookmarks", "offline", "smacks", "carbons", "mam", "presence", "message", "iq", "register_ibr" }}
 allow_registration = true
     modules_disabled = {{ "s2s" }}
     smacks_hibernation_time = 1

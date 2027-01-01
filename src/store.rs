@@ -2,6 +2,7 @@
 //! Mesajlar SQLite'ta durur. İçerik, adresler ve kimlikler şifreli veya anahtarlı özettir,
 //! açıkta yalnız zaman ve sıra vardır.
 use crate::omemo::{bytes, cipher, hex, seal, unseal};
+use crate::shared::{private_dir, private_file};
 use ring::{
     aead::{AES_256_GCM, LessSafeKey},
     hkdf, hmac, pbkdf2,
@@ -84,6 +85,23 @@ fn aad(chat: &[u8], id: i32) -> Vec<u8> {
 }
 /// Geçmiş dosyalarını siler. `base`, hesabın kasa dosyasıdır.
 pub fn wipe(base: &Path) {
+    wipe_now(base);
+    // Windows açık dosyayı silmez. Oturum kapanırken birkaç saniye daha denenir.
+    #[cfg(windows)]
+    if base.with_extension("db").exists() {
+        let base = base.to_owned();
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(500));
+                wipe_now(&base);
+                if !base.with_extension("db").exists() {
+                    return;
+                }
+            }
+        });
+    }
+}
+fn wipe_now(base: &Path) {
     for end in ["db", "db-wal", "db-shm", "db-bozuk"] {
         let _ = std::fs::remove_file(base.with_extension(end));
     }
@@ -114,14 +132,9 @@ impl Store {
         }
     }
     fn connect(base: &Path, lock: Lock) -> Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
         let path = base.with_extension("db");
         // SQLite ek dosyalarını da bu izinle açar.
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)?;
+        private_file(&path)?;
         let db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(10))?;
         db.execute_batch(
@@ -399,7 +412,7 @@ impl Shelf {
     pub fn get(&self, url: &str) -> Option<Vec<u8>> {
         let path = self.file(url);
         let data = self.lock.open(b"dosya", &std::fs::read(&path).ok()?).ok()?;
-        if let Ok(file) = std::fs::File::open(&path) {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
             let _ = file.set_modified(std::time::SystemTime::now());
         }
         Some(data)
@@ -410,15 +423,11 @@ impl Shelf {
         }
     }
     fn try_put(&self, url: &str, data: &[u8], most: u64) -> Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
         // Çıkışta kasa silindiyse klasör yeniden kurulmaz.
         if !self.dir.with_extension("db").exists() {
             return Ok(());
         }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)?;
+        private_dir(&self.dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(&self.lock.seal(b"dosya", data)?)?;
         tmp.persist(self.file(url))?;
@@ -549,14 +558,17 @@ mod tests {
         assert_eq!(far, Some(10));
         // Dosyalarda ne metin ne adres ne de kimlik okunur, başkası açamaz.
         for entry in std::fs::read_dir(dir.path()).unwrap() {
-            use std::os::unix::fs::PermissionsExt;
             let path = entry.unwrap().path();
             let data = std::fs::read(&path).unwrap();
             for text in [&b"GIZLI"[..], b"ada@x", b"a301"] {
                 assert!(!data.windows(text.len()).any(|w| w == text), "{path:?}");
             }
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o77, 0, "{path:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o77, 0, "{path:?}");
+            }
         }
 
         // Silinen mesaj geri okunmaz ama tanınır.

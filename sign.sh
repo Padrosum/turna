@@ -12,4 +12,10 @@ trap 'rm -f "$tmp/body" "$tmp/sig"; rmdir "$tmp"' EXIT
 printf 'turna-v1 %s %s %s\n' "$version" "$(sha256sum turna |cut -d' ' -f1)" "$(sha256sum Turna-arm64.apk |cut -d' ' -f1)" >"$tmp/body"
 openssl pkeyutl -sign -inkey "$key" -rawin -in "$tmp/body" -out "$tmp/sig"
 cat "$tmp/sig" "$tmp/body" > turna.update
-sha256sum turna Turna-* turna.update > SHA256SUMS
+# AppImage ve Windows ayrı imzalanır, 0.8 ve öncesi turna.update içinde yeni alan kabul etmez.
+for pair in appimage:Turna-x86_64.AppImage windows:turna.exe; do
+    printf 'turna-%s-v1 %s %s\n' "${pair%%:*}" "$version" "$(sha256sum "${pair#*:}" |cut -d' ' -f1)" >"$tmp/body"
+    openssl pkeyutl -sign -inkey "$key" -rawin -in "$tmp/body" -out "$tmp/sig"
+    cat "$tmp/sig" "$tmp/body" > "turna-${pair%%:*}.update"
+done
+sha256sum turna turna.exe Turna-* turna*.update > SHA256SUMS

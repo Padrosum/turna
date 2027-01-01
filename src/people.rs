@@ -1,6 +1,6 @@
 //! Kişiler bölümü, arama, geçmiş ayarları ve yedeğin arayüz tarafı.
 use crate::{
-    Chat, Friend, Match, State, Turna, address, model,
+    Chat, Friend, Match, Mate, State, Turna, address, model,
     net::{Cmd, Hit, Line, fold},
     photo, system, update,
 };
@@ -10,9 +10,20 @@ use slint::ComponentHandle;
 const TERMS: [u32; 3] = [0, 365, 30];
 /// Yedek seçilirken `photo_for` bu değeri alır.
 pub const BACKUP: &str = "yedek";
+/// Profil fotoğrafı seçilirken `photo_for` bu değeri alır.
+pub const FACE: &str = "profil";
 /// Açılan sohbette kendiliğinden gösterilen en çok fotoğraf.
 const SHOWN: usize = 6;
 
+/// Fotoğraf yoksa genişliği sıfır olan boş görsel.
+pub fn image(face: &Option<photo::Face>) -> slint::Image {
+    let face = face.clone().map(slint::Image::from_rgba8);
+    face.unwrap_or_default()
+}
+pub fn initial(title: &str) -> String {
+    let first = title.chars().next().unwrap_or('?');
+    first.to_uppercase().to_string()
+}
 impl Chat {
     /// Çevrimiçi durumu, bilinmiyorsa boş.
     pub fn state(&self) -> Option<&'static str> {
@@ -24,7 +35,9 @@ impl Chat {
         })
     }
     fn friend(&self) -> Friend {
-        let detail = if self.asked {
+        let detail = if self.blocked {
+            format!("Engellendi · {}", self.id)
+        } else if self.asked {
             "Seni eklemek istiyor".into()
         } else if self.waiting {
             format!("Onay bekleniyor · {}", self.id)
@@ -38,11 +51,21 @@ impl Chat {
             detail: detail.into(),
             online: self.presence as i32,
             asked: self.asked,
+            blocked: self.blocked,
+            face: image(&self.face),
         }
     }
     /// Sohbet listesinde yeri var mı. Hiç yazışılmamış kişi yalnız Kişiler'dedir.
+    /// Listedeki sıra: önce sabitlenenler, sonra en yeni.
+    pub fn place(&self) -> impl Ord + use<> {
+        std::cmp::Reverse((self.pinned, self.last()))
+    }
     fn open(&self, active: &str) -> bool {
-        self.group || !self.lines.is_empty() || !self.draft.is_empty() || self.id == active
+        self.group
+            || self.pinned
+            || !self.lines.is_empty()
+            || !self.draft.is_empty()
+            || self.id == active
     }
 }
 impl State {
@@ -55,11 +78,14 @@ impl State {
         w.set_people(model(chats.map(Chat::peer).collect()));
         let wanted = w.get_target_heard();
         let query = fold(wanted.trim());
-        let all = self.chats.iter().filter(|c| c.listed || c.asked);
+        let all = self
+            .chats
+            .iter()
+            .filter(|c| c.listed || c.asked || c.blocked);
         w.set_requests(all.clone().filter(|c| c.asked).count() as i32);
         let all = all.filter(|c| fold(&c.title()).contains(&query) || c.id.contains(&query));
         let mut all = all.collect::<Vec<_>>();
-        all.sort_by_cached_key(|c| (!c.asked, fold(&c.title()), c.id.clone()));
+        all.sort_by_cached_key(|c| (!c.asked, c.blocked, fold(&c.title()), c.id.clone()));
         w.set_friends(model(all.into_iter().map(Chat::friend).collect()));
         let known = |id: &str| self.chats.iter().any(|c| c.listed && c.id == id);
         let typed = address(&wanted).map(|j| j.to_string());
@@ -135,7 +161,7 @@ impl State {
                 c.lines.insert(pos, line);
             }
         }
-        self.chats.sort_by_key(|c| std::cmp::Reverse(c.last()));
+        self.chats.sort_by_key(Chat::place);
     }
     /// Daha önce açılmış fotoğrafları cihazdan gösterir.
     pub fn recall_photos(&self, id: &str) {
@@ -156,7 +182,48 @@ impl State {
             w.set_listed(c.listed);
             w.set_asked(c.asked);
             w.set_waiting(c.waiting);
+            w.set_blocked(c.blocked);
+            w.set_pinned(c.pinned);
+            w.set_person_initial(c.initial().into());
+            w.set_person_face(image(&c.face));
+            w.set_my_rank(c.rank as i32);
+            // Sayfa kapalıyken uzun üye listesi yeniden kurulmaz.
+            if c.group && w.get_page() == "person" {
+                w.set_crew(model(c.crew.iter().map(|m| self.mate(m)).collect()));
+            }
         }
+    }
+    fn mate(&self, m: &crate::net::Mate) -> Mate {
+        let face = if m.me {
+            &self.face
+        } else {
+            let known = self.chats.iter().find(|c| c.id == m.jid);
+            known.map_or(&None, |c| &c.face)
+        };
+        let title = if m.me {
+            format!("{} (sen)", m.name)
+        } else {
+            m.name.clone()
+        };
+        let role = ["Konuk", "Üye", "Yönetici", "Kurucu"][m.rank.min(3) as usize];
+        Mate {
+            id: m.jid.as_str().into(),
+            initial: initial(&m.name).into(),
+            title: title.into(),
+            detail: if m.jid.is_empty() {
+                role.into()
+            } else {
+                format!("{role} · {}", m.jid).into()
+            },
+            rank: m.rank as i32,
+            me: m.me,
+            here: m.here,
+            face: image(face),
+        }
+    }
+    pub fn show_me(&self, w: &Turna) {
+        w.set_my_face(image(&self.face));
+        w.set_my_initial(initial(&self.account).into());
     }
     pub fn keeping(&self, w: &Turna, days: u32) {
         let step = TERMS.iter().position(|t| *t == days).unwrap_or(0);
@@ -232,6 +299,15 @@ impl Chat {
         self.lines.iter().any(|l| l.uid == uid)
     }
 }
+const OFFLINE: &str = "Bağlantı yok. Bağlanınca tekrar dene.";
+/// Açık sohbetle ilgili isteği bağlantı varsa gönderir.
+fn command(w: &Turna, s: &State, cmd: impl FnOnce(tokio_xmpp::jid::BareJid) -> Cmd) {
+    if !s.linked {
+        w.set_info(OFFLINE.into());
+    } else if let Some(jid) = address(&w.get_active()) {
+        s.send(w, cmd(jid));
+    }
+}
 /// Bu bölümün düğmelerini bağlar.
 pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &update::Platform) {
     let bind = || {
@@ -274,7 +350,7 @@ pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &up
         };
         let new = !s.chats.iter().any(|c| c.listed && c.id == jid.to_string());
         if !s.linked {
-            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+            w.set_info(OFFLINE.into());
         } else if s.send(&w, Cmd::Person(jid, name.trim().into())) {
             w.set_notice(if new {
                 "Ekleme isteği gönderildi.".into()
@@ -295,7 +371,7 @@ pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &up
             return;
         };
         if !s.linked {
-            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+            w.set_info(OFFLINE.into());
         } else if s.send(&w, Cmd::Unlist(jid)) {
             w.set_page("".into());
         }
@@ -305,7 +381,7 @@ pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &up
         let (w, s) = ui();
         let s = s.borrow();
         if !s.linked {
-            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+            w.set_info(OFFLINE.into());
         } else if let Some(jid) = address(&who) {
             s.send(&w, Cmd::Answer(jid, yes));
         }
@@ -319,6 +395,62 @@ pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &up
         w.set_contact_name(chat.map(|c| c.name.as_str().into()).unwrap_or_default());
         w.set_info("".into());
         w.set_page("person".into());
+        w.set_crew(Default::default());
+        if let Some(c) = chat.filter(|c| c.group && c.joined && s.linked)
+            && let Some(room) = address(&c.id)
+        {
+            s.send(&w, Cmd::Crew(room));
+        }
+        s.show_person(&w);
+    });
+    let ui = bind();
+    w.on_block(move |on| {
+        let (w, s) = ui();
+        command(&w, &s.borrow(), |jid| Cmd::Block(jid, on));
+    });
+    let ui = bind();
+    w.on_pin(move |on| {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::Pin(w.get_active().into(), on));
+    });
+    let ui = bind();
+    w.on_set_rank(move |who, rank| {
+        let (w, s) = ui();
+        if let Some(who) = address(&who) {
+            command(&w, &s.borrow(), |room| Cmd::Rank(room, who, rank as u8));
+        }
+    });
+    let ui = bind();
+    w.on_rename_group(move |name| {
+        let (w, s) = ui();
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            w.set_info("Gruba bir ad ver.".into());
+        } else {
+            command(&w, &s.borrow(), |room| Cmd::Rename(room, name));
+        }
+    });
+    let ui = bind();
+    w.on_drop_face(move || {
+        let (w, s) = ui();
+        let s = s.borrow();
+        if !s.linked {
+            w.set_info(OFFLINE.into());
+        } else {
+            s.send(&w, Cmd::Face(None));
+        }
+    });
+    let ui = bind();
+    let picker = app.clone();
+    w.on_pick_face(move || {
+        let (w, s) = ui();
+        if !s.borrow().linked {
+            w.set_info(OFFLINE.into());
+            return;
+        }
+        w.set_info("".into());
+        s.borrow_mut().photo_for = FACE.into();
+        system::pick(&picker);
     });
     let ui = bind();
     w.on_clear_history(move || {

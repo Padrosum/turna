@@ -1,5 +1,6 @@
 //! OMEMO (XEP-0384 0.3) anahtarları, oturumları ve şifreli yerel kasa.
 //! Ratchet hesabı rusty-ratchet kitaplığında, dosya ve ileti şifrelemesi ring'dedir.
+use crate::shared::{private_dir, private_file};
 use rand::RngExt;
 use ring::{
     aead::{self, AES_128_GCM, AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
@@ -301,22 +302,10 @@ pub fn wipe(dir: &Path) {
         }
     }
 }
-fn private(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-}
 
 impl Vault {
     pub fn open(dir: &Path, jid: &str, secret: &[u8; 32]) -> Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        private_dir(dir)?;
         let path = path(dir, jid);
         let key = cipher(&AES_256_GCM, secret)?;
         let mut retired = None;
@@ -446,7 +435,7 @@ impl Vault {
     /// Ratchet bir mesajı bir kez çözer. Metin, geçmişte yeniden gösterilmek için saklanır.
     fn keep(&mut self, id: String, text: &str) -> Result<()> {
         let record = self.record(&id, text)?;
-        private(&self.path.with_extension("texts"))?.write_all(&record)?;
+        private_file(&self.path.with_extension("texts"))?.write_all(&record)?;
         self.texts.insert(id, text.into());
         Ok(())
     }
@@ -704,12 +693,15 @@ mod tests {
         let (reply, _) = efe.encrypt(Some("Yanıt"), &back).unwrap();
         assert_eq!(text(ada.decrypt("efe@x", &reply)), "Yanıt");
         for entry in std::fs::read_dir(&b).unwrap() {
-            use std::os::unix::fs::PermissionsExt;
             let path = entry.unwrap().path();
             let data = std::fs::read(&path).unwrap();
             assert!(!data.windows(5).any(|w| w == b"Gizli" || w == b"ada@x"));
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o77, 0);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o77, 0);
+            }
         }
 
         // Silinen metin diskte kalmaz, gizlenen mesaj hatırlanır.

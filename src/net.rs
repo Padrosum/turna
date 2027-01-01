@@ -1,6 +1,6 @@
 use crate::{
     omemo::{self, Opened, Trust, Vault},
-    photo::{self, Pixels},
+    photo::{self, Face, Pixels},
     shared,
     store::{Shelf, Store},
 };
@@ -8,9 +8,12 @@ use futures::{SinkExt, StreamExt};
 use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
 mod about;
+mod crew;
+mod face;
 mod past;
 mod people;
 use about::{About, Act, Change};
+pub use crew::Mate;
 use past::Meta;
 pub use past::{Hit, fold};
 use tokio::{
@@ -110,6 +113,17 @@ pub enum Cmd {
     Unlist(BareJid),
     /// Eklenme isteğini kabul et veya geri çevir.
     Answer(BareJid, bool),
+    /// Kişiyi engelle veya engelini kaldır.
+    Block(BareJid, bool),
+    /// Sohbeti listenin başında tut. Yalnız bu cihazda geçerlidir.
+    Pin(String, bool),
+    /// Kendi profil fotoğrafımız, boş ise kaldır.
+    Face(Option<Vec<u8>>),
+    /// Grubun üyelerini göster.
+    Crew(BareJid),
+    /// Üyenin yetkisi: 0 çıkar, 1 üye, 2 yönetici, 3 kurucu.
+    Rank(BareJid, BareJid, u8),
+    Rename(BareJid, String),
     /// Saklanan mesajlarda ara.
     Find(String),
     /// Arama sonucundaki mesaja kadar geçmişi aç.
@@ -169,6 +183,12 @@ pub enum Update {
     Unlisted(String),
     /// Kişi bizi eklemek istiyor, `false` ise istek kapandı.
     Asked(String, bool),
+    Blocked(String, bool),
+    Pinned(String, bool),
+    /// Profil fotoğrafı değişti, boş ise kaldırıldı.
+    Face(String, Option<Face>),
+    /// Grup, bizim yetkimiz ve üyeler.
+    Crew(String, u8, Vec<Mate>),
     /// 0 çevrimdışı, 1 meşgul, 2 uzakta, 3 çevrimiçi.
     Presence(String, u8),
     /// Sohbetin saklanan mesajları ve daha eskisi var mı.
@@ -533,6 +553,16 @@ enum Ask {
     Roster,
     /// Kişi listesindeki değişikliğin yanıtı.
     Person(String),
+    Blocks,
+    Block(String, bool),
+    Face(String),
+    FaceData(String, String),
+    /// Yayımlanan fotoğraf, bilgisi mi, son deneme mi.
+    Portrait(Vec<u8>, bool, bool),
+    Crew(BareJid, u8),
+    Rank(BareJid, BareJid, u8),
+    Form(BareJid, String),
+    Renamed(BareJid, String),
     Marks,
     History(Option<BareJid>, Page),
     Ignore,
@@ -556,6 +586,8 @@ enum Inner {
     Uploaded(BareJid, Media, Option<String>, bool),
     JoinCheck(BareJid),
     Late,
+    /// Küçültülmüş profil fotoğrafı.
+    Portrait(Option<Vec<u8>>),
     /// Çözülmüş yedek.
     Restored(Result<Vec<u8>, &'static str>),
 }
@@ -582,6 +614,12 @@ struct Room {
     /// Üyeye özel ve gerçek adresleri gösteriyor, şifrelenebilir.
     private: Option<bool>,
     setup: Option<Setup>,
+    /// İçeridekilerin takma adı ve yetkisi.
+    posts: HashMap<String, u8>,
+    /// Bilinen üyelerin adresi ve yetkisi.
+    crew: HashMap<String, u8>,
+    /// Üye listesi ekranda açıldı, değişiklikler gösterilir.
+    watched: bool,
 }
 type Reacted = ((bool, String), i64, Vec<String>);
 /// Aynı mesaj canlı, diğer cihazdan ve arşivden gelebilir. Bir kez gösterilir.
@@ -749,6 +787,11 @@ struct Session {
     online: HashMap<String, HashMap<String, u8>>,
     /// Bağlantıyı bekleyen komutlar.
     stash: Vec<Cmd>,
+    /// Sunucu engellemeyi destekliyor.
+    blocking: bool,
+    /// Bu oturumda fotoğrafı sorulanlar ve bilinen fotoğrafların kimlikleri.
+    faced: HashSet<String>,
+    faces: HashMap<String, String>,
 }
 
 async fn run(
@@ -818,6 +861,9 @@ async fn run(
         pruned: Instant::now(),
         online: HashMap::new(),
         stash: vec![],
+        blocking: false,
+        faced: HashSet::new(),
+        faces: HashMap::new(),
     };
     let mut vault = start.vault;
     let mut patient = start.patient;
@@ -906,6 +952,9 @@ impl Session {
             items: vec![],
         };
         self.ask(None, IqRequest::Get(roster.into()), Ask::Roster)
+            .await;
+        let blocks = tokio_xmpp::parsers::blocking::BlocklistRequest;
+        self.ask(None, IqRequest::Get(blocks.into()), Ask::Blocks)
             .await;
         let mut presence = Presence::new(Type::None);
         if let Ok(hash) = caps::hash_caps(&caps::compute_disco(&features()), Algo::Sha_1) {
@@ -1157,6 +1206,12 @@ impl Session {
             Cmd::Person(jid, name) => self.save_person(jid, name).await,
             Cmd::Unlist(jid) => self.remove_person(jid).await,
             Cmd::Answer(jid, yes) => self.answer(jid, yes).await,
+            Cmd::Block(jid, on) => self.block(jid, on).await,
+            Cmd::Pin(chat, on) => self.pin(chat, on),
+            Cmd::Face(data) => self.pick_face(data).await,
+            Cmd::Crew(room) => self.ask_crew(room).await,
+            Cmd::Rank(room, who, rank) => self.set_rank(room, who, rank).await,
+            Cmd::Rename(room, name) => self.rename(room, name).await,
             Cmd::Find(query) => self.find(query),
             Cmd::Until(chat, uid) => self.open_until(&chat, uid),
             Cmd::Clear(chat) => self.clear_chat(&chat),
@@ -1181,17 +1236,7 @@ impl Session {
             }
             Cmd::Leave(room) => {
                 if self.leave(&room).await {
-                    let retract = pubsub::PubSub::Retract(pubsub::Retract {
-                        node: NodeName(ns::BOOKMARKS2.into()),
-                        notify: true,
-                        items: vec![pubsub::Item {
-                            id: Some(ItemId(room.to_string())),
-                            publisher: None,
-                            payload: None,
-                        }],
-                    });
-                    self.ask(None, IqRequest::Set(retract.into()), Ask::Ignore)
-                        .await;
+                    self.unkeep(&room).await;
                 }
             }
             Cmd::Erase(chat, uid, everyone) => self.erase(chat, uid, everyone).await,
@@ -1282,6 +1327,10 @@ impl Session {
     }
     /// Gruptan başka bir cihazda ayrılındı.
     async fn dropped(&mut self, room: BareJid) {
+        // Kullanıcının yeni başlattığı katılma, eski kaydın silinmesiyle kesilmez.
+        if self.rooms.get(&room).is_some_and(|r| r.asked && !r.joined) {
+            return;
+        }
         if self.leave(&room).await {
             shared::clear(&room.to_string());
             self.emit.emit(Update::Left(room.to_string()));
@@ -1876,6 +1925,9 @@ impl Session {
                 gathering: 0,
                 private: None,
                 setup: None,
+                posts: HashMap::new(),
+                crew: HashMap::new(),
+                watched: false,
             },
         );
         if !asked {
@@ -1893,6 +1945,7 @@ impl Session {
             return;
         };
         state.members.clear();
+        state.posts.clear();
         let Ok(to) = room.with_resource_str(&state.nick) else {
             return;
         };
@@ -1999,6 +2052,10 @@ impl Session {
                     shared::notify(&chat, &self.title(&chat), &text, group);
                 }
             }
+            Inner::Portrait(Some(data)) => self.publish_face(data, false, false).await,
+            Inner::Portrait(None) => self
+                .emit
+                .failed("Bu görsel açılamadı. JPEG, PNG veya WebP dene."),
             Inner::Restored(plain) => self.restored(plain).await,
             Inner::Reply(ask, payload) => self.reply(ask, payload).await,
         }
@@ -2011,7 +2068,23 @@ impl Session {
                     return;
                 };
                 self.whole_roster(roster);
+                self.ask_faces().await;
             }
+            Ask::Blocks => self.blocklist(payload),
+            Ask::Block(chat, on) => {
+                if failed {
+                    self.emit.failed("Sunucu isteği kabul etmedi. Tekrar dene.");
+                } else {
+                    self.mark_blocked(&chat, on);
+                }
+            }
+            Ask::Face(chat) => self.face_answer(chat, payload).await,
+            Ask::FaceData(chat, id) => self.face_data(chat, id, payload),
+            Ask::Portrait(data, info, last) => self.face_published(data, info, last, failed).await,
+            Ask::Crew(room, rank) => self.crew_answer(room, rank, payload),
+            Ask::Rank(room, who, rank) => self.ranked(room, who, rank, failed).await,
+            Ask::Form(room, name) => self.form(room, name, payload).await,
+            Ask::Renamed(room, name) => self.renamed(room, name, failed).await,
             Ask::Person(chat) => {
                 if failed {
                     self.emit
@@ -2245,7 +2318,14 @@ impl Session {
         }
     }
     async fn bookmarked(&mut self, room: BareJid, mark: Conference) {
-        self.name(&room, mark.name);
+        // Yer imindeki ad eski kalmış olabilir, grubun kendisinden öğrenilen önce gelir.
+        if self
+            .names
+            .get(&room.to_string())
+            .is_none_or(String::is_empty)
+        {
+            self.name(&room, mark.name);
+        }
         let meta = self.meta(&room.to_string());
         (meta.group, meta.kept) = (true, true);
         match self.rooms.get_mut(&room) {
@@ -2301,6 +2381,9 @@ impl Session {
             let list = published.into_iter().next().and_then(|i| i.payload);
             self.set_devices(self.me.to_string(), Some(device_ids(list)))
                 .await;
+        } else if node.0 == ns::AVATAR_METADATA {
+            let item = published.into_iter().next().and_then(|i| i.payload);
+            self.face_news(self.me.to_string(), item).await;
         } else if node.0 == ns::BOOKMARKS2 {
             for item in published {
                 let item = pubsub::Item {
@@ -2674,6 +2757,9 @@ impl Session {
             Stanza::Iq(Iq::Set {
                 id, from, payload, ..
             }) if payload.is("query", ns::ROSTER) => self.pushed(from, id, payload).await,
+            Stanza::Iq(Iq::Set {
+                id, from, payload, ..
+            }) if payload.ns() == ns::BLOCKING => self.blocks_pushed(from, id, payload).await,
             _ => {}
         }
     }
@@ -2732,12 +2818,15 @@ impl Session {
                 } else if let feed::event::Payload::Items {
                     node, published, ..
                 } = event.payload
-                    && node.0 == DEVICES
                     && let Some(from) = from
                 {
-                    let list = published.into_iter().next().and_then(|i| i.payload);
-                    self.set_devices(from.to_string(), Some(device_ids(list)))
-                        .await;
+                    let item = published.into_iter().next().and_then(|i| i.payload);
+                    if node.0 == DEVICES {
+                        self.set_devices(from.to_string(), Some(device_ids(item)))
+                            .await;
+                    } else if node.0 == ns::AVATAR_METADATA {
+                        self.face_news(from.to_string(), item).await;
+                    }
                 }
                 return;
             } else {
@@ -2789,6 +2878,9 @@ impl Session {
             }
             state.jids.insert(nick.clone(), jid);
         }
+        if presence.type_ != Type::Error {
+            state.post(&nick, &user, presence.type_ == Type::None);
+        }
         match presence.type_ {
             Type::Error => {
                 let reason = |name: &str| {
@@ -2803,7 +2895,10 @@ impl Session {
                     self.enter(&room).await;
                     return;
                 }
-                let text = if reason("registration-required") {
+                let expelled = state.kept && reason("registration-required");
+                let text = if expelled {
+                    "grubundan çıkarılmışsın. Yeniden girmek için davet iste."
+                } else if reason("registration-required") {
                     "yalnızca üyelere açık. Bir üyeden davet iste."
                 } else if reason("not-authorized") {
                     "parola istiyor. Turna parolalı grupları desteklemiyor."
@@ -2815,6 +2910,9 @@ impl Session {
                 self.rooms.remove(&room);
                 self.emit.emit(Update::Joined(id.clone(), false, false));
                 self.emit.failed(format!("{id} {text}"));
+                if expelled {
+                    self.expelled(&room).await;
+                }
             }
             Type::Unavailable
                 if own
@@ -2830,11 +2928,16 @@ impl Session {
                 self.emit.emit(Update::Joined(id.clone(), false, false));
                 self.emit
                     .failed(format!("{id} grubundan çıkarıldın veya grup kapandı."));
+                let gone = [Status::RemovalFromRoom, Status::Banned];
+                if gone.iter().any(|s| user.status.contains(s)) {
+                    self.expelled(&room).await;
+                }
             }
             Type::Unavailable => {
                 state.members.remove(&nick);
                 let count = state.members.len();
                 self.emit.emit(Update::Group(id, None, Some(count)));
+                self.show_crew(&room);
             }
             Type::None => {
                 state.members.insert(nick.clone());
@@ -2842,6 +2945,7 @@ impl Session {
                 if !own {
                     if state.joined {
                         self.emit.emit(Update::Group(id, None, Some(count)));
+                        self.show_crew(&room);
                     }
                     return;
                 }
@@ -2867,8 +2971,11 @@ impl Session {
                     self.save(&room, &nick).await;
                 }
                 if let Some(last) = self.resume.remove(&id) {
-                    self.history(Some(room), Page::Missed(last, 1000)).await;
+                    self.history(Some(room.clone()), Page::Missed(last, 1000))
+                        .await;
                 }
+                // Kendi yetkimiz değişmiş olabilir.
+                self.show_crew(&room);
             }
             _ => {}
         }
@@ -2919,7 +3026,9 @@ impl Session {
             name: self
                 .rooms
                 .get(room)
-                .and_then(|r| Some(r.setup.as_ref()?.name.clone())),
+                .and_then(|r| Some(r.setup.as_ref()?.name.clone()))
+                .or_else(|| self.names.get(&room.to_string()).cloned())
+                .filter(|n| !n.is_empty()),
             nick: nick.parse::<ResourcePart>().ok(),
             ..Conference::new()
         };
@@ -2937,6 +3046,10 @@ impl Session {
             return;
         }
         let by = by.map(|j| j.to_bare().to_string()).unwrap_or_default();
+        // Engellenen kişinin daveti grubun adresinden gelir, sunucu onu süzmez.
+        if self.metas.get(&by).is_some_and(|m| m.blocked) {
+            return;
+        }
         let id = room.to_string();
         shared::notify(
             &id,
@@ -2999,6 +3112,15 @@ impl Session {
         let mut sender = String::new();
         let mut fresh = true;
         if group {
+            let changed = |p: &Element| {
+                MucUser::try_from(p.clone())
+                    .is_ok_and(|u| u.status.contains(&Status::ConfigNonPrivacyRelated))
+            };
+            if stored.is_none() && nick.is_none() && msg.payloads.iter().any(changed) {
+                // Grubun adı veya ayarı değişti.
+                let ask = Ask::Room(bare.clone());
+                return self.info(bare.into(), ask).await;
+            }
             let Some(room) = self.rooms.get_mut(&bare) else {
                 return;
             };
@@ -3149,7 +3271,7 @@ fn publish(node: &str, id: String, payload: Element, access: Option<&str>) -> Iq
             option("persist_items", "true"),
             option("access_model", access),
         ];
-        if access != "open" {
+        if access == "whitelist" {
             fields.push(option("max_items", "max"));
             fields.push(option("send_last_published_item", "never"));
         }
@@ -3207,6 +3329,7 @@ fn features() -> DiscoInfoResult {
             notify(ns::MDS),
             notify(ns::BOOKMARKS2),
             notify(DEVICES),
+            notify(ns::AVATAR_METADATA),
             RETRACT.into(),
             about::REPLY.into(),
             about::MARKERS.into(),

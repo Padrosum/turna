@@ -1,4 +1,6 @@
 import { ScrollView, Palette } from "std-widgets.slint";
+import "font/Padros-Regular.ttf";
+import "font/Padros-Bold.ttf";
 /// Renkler ve yazı boyutu. Bütün bileşenler buradan okur.
 export global Theme {
  /// Masaüstünde ❤ gibi işaretleri tek renkli yazı tipinden önce yakalar. Android'de boş kalır.
@@ -41,8 +43,10 @@ export global Theme {
 export struct Guest { id:string, title:string, chosen:bool }
 /// Durum: 0 engelli, 1 güvenilir, 2 doğrulanmış, 3 onay bekliyor.
 export struct Key { who:string, text:string, id:string, state:int }
-export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool, online:int }
-export struct Friend { id:string, title:string, initial:string, detail:string, online:int, asked:bool }
+export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool, online:int, face:image, pinned:bool }
+export struct Friend { id:string, title:string, initial:string, detail:string, online:int, asked:bool, blocked:bool, face:image }
+/// Grup üyesi. Yetki: 0 konuk, 1 üye, 2 yönetici, 3 kurucu.
+export struct Mate { id:string, title:string, initial:string, detail:string, rank:int, me:bool, here:bool, face:image }
 /// Mesajlarda arama sonucu.
 export struct Match { chat:string, uid:int, title:string, text:string, time:string }
 export struct Reaction { emoji:string, count:int }
@@ -225,16 +229,19 @@ component Switch inherits Rectangle {
  }
  over:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
-/// Kişinin baş harfi, çevrimiçiyse yanında nokta.
+/// Kişinin fotoğrafı veya baş harfi, çevrimiçiyse yanında nokta.
 component Avatar inherits Rectangle {
+ in property <image> face;
+ in property <length> size:42px;
  in property <string> initial;
  in property <bool> group;
  in property <int> online;
- width:42px;
+ width:size;
  Rectangle {
-  width:42px;height:42px;border-radius:21px;background:root.group ? #cfe0ea : #f6dac4;
-  Ink {text:root.initial;horizontal-alignment:center;color:root.group ? #1f4d66 : #943924;font-weight:700;font-size:18px;}
-  if root.online>0: Rectangle {x:30px;y:30px;width:13px;height:13px;border-radius:6.5px;border-width:2px;border-color:Theme.side;background:root.online==3 ? #2f9e6e : root.online==2 ? #d99a2b : #b5533c;}
+  width:root.size;height:root.size;border-radius:root.size / 2;background:root.face.width>0 ? transparent : root.group ? #cfe0ea : #f6dac4;
+  if root.face.width==0: Ink {text:root.initial;horizontal-alignment:center;color:root.group ? #1f4d66 : #943924;font-weight:700;font-size:root.size * 0.43;}
+  if root.face.width>0: Image {source:root.face;width:100%;height:100%;image-fit:fill;image-rendering:smooth;}
+  if root.online>0: Rectangle {x:root.size - 12px;y:root.size - 12px;width:13px;height:13px;border-radius:6.5px;border-width:2px;border-color:Theme.side;background:root.online==3 ? #2f9e6e : root.online==2 ? #d99a2b : #b5533c;}
  }
 }
 /// Geri alınamayan iş iki dokunuşla yapılır.
@@ -287,8 +294,8 @@ export component Tray inherits SystemTrayIcon {
  }
 }
 export component Turna inherits Window {
- title:"Turna"; preferred-width:980px; preferred-height:690px; min-width:308px; min-height:260px;
- background:Theme.ground; default-font-size:15px;
+ title:"Turna"; icon:@image-url("bird.svg"); preferred-width:980px; preferred-height:690px; min-width:308px; min-height:260px;
+ background:Theme.ground; default-font-family:"Padros"; default-font-size:15px;
  in-out property <bool> online;
  in-out property <bool> saved;
  in-out property <bool> forgetting;
@@ -297,6 +304,23 @@ export component Turna inherits Window {
  in-out property <string> account;
  in-out property <string> active;
  in-out property <string> person;
+ in-out property <string> person-initial;
+ in-out property <image> person-face;
+ in-out property <bool> blocked;
+ in-out property <bool> pinned;
+ callback pin(bool);
+ callback block(bool);
+ /// Kendi profil fotoğrafımız.
+ in-out property <image> my-face;
+ in-out property <string> my-initial;
+ callback pick-face();
+ callback drop-face();
+ /// Açık grubun üyeleri ve bizim yetkimiz.
+ in-out property <[Mate]> crew;
+ in-out property <int> my-rank;
+ in-out property <string> mate;
+ callback set-rank(string,int);
+ callback rename-group(string);
  in-out property <[Peer]> people;
  in-out property <[Entry]> lines;
  in-out property <string> draft;
@@ -457,7 +481,7 @@ export component Turna inherits Window {
  }
  forward-focus:surface;
  // Odaktaki alan kapanınca geri tuşu sahipsiz kalmasın.
- changed page => {if !wide || page!="" {surface.focus();}}
+ changed page => {root.mate="";if !wide || page!="" {surface.focus();}}
  changed active => {marked=0;if !wide {surface.focus();}}
  changed online => {creating=false;surface.focus();}
  surface:=FocusScope {
@@ -539,9 +563,13 @@ export component Turna inherits Window {
       for p in root.tab==0 ? root.people : []: Rectangle {
        height:68px; background:p.id==root.active ? Theme.chosen : tap.has-hover ? Theme.hover : transparent; border-radius:11px;
        HorizontalLayout {padding:9px;spacing:10px;
-        Avatar {initial:p.initial;group:p.group;online:p.online;}
+        Avatar {initial:p.initial;group:p.group;online:p.online;face:p.face;}
         VerticalLayout {horizontal-stretch:1; Ink {text:p.title;font-weight:650;} Hint {text:p.preview;}}
-        VerticalLayout { Hint {text:p.time;} Ink {text:p.badge;color:Theme.alert; font-weight:700;horizontal-alignment:right;} }
+        VerticalLayout { Hint {text:p.time;horizontal-alignment:right;}
+         HorizontalLayout {alignment:end;spacing:5px;
+          if p.pinned: VerticalLayout {alignment:center;Path {width:12px;height:12px;viewbox-width:16;viewbox-height:16;fill:Theme.hint;commands:"M5 1h6v1.6l-1 .9v3.6l2.4 2.3V11H8.7v3.6L8 16l-.7-1.4V11H3.6V9.4L6 7.1V3.5l-1-.9z";}}
+          Ink {text:p.badge;color:Theme.alert; font-weight:700;}
+         } }
        }
        tap:=TouchArea {mouse-cursor:pointer;clicked=>{root.open(p.id);}}
       }
@@ -561,7 +589,7 @@ export component Turna inherits Window {
        pick:=TouchArea {mouse-cursor:pointer;clicked=>{root.open(f.id);}}
        VerticalLayout {padding:9px;spacing:6px;
         HorizontalLayout {height:46px;spacing:10px;
-         Avatar {initial:f.initial;online:f.online;}
+         Avatar {initial:f.initial;online:f.online;face:f.face;}
          VerticalLayout {horizontal-stretch:1;alignment:center; Ink {text:f.title;font-weight:650;} Hint {text:f.detail;}}
         }
         if f.asked: HorizontalLayout {height:46px;spacing:6px;
@@ -585,6 +613,7 @@ export component Turna inherits Window {
    padding:14px;spacing:10px;
    HorizontalLayout {spacing:8px;
     if !root.wide: Action {label:"Geri";subtle:true;clicked=>{root.open("");}}
+    if root.wide: VerticalLayout {alignment:center;Avatar {height:42px;initial:root.person-initial;group:root.group;face:root.person-face;}}
     VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.detail;}}
     if root.joined: Action {subtle:true;icon:root.secure ? @image-url("lock.svg") : @image-url("unlock.svg");label:root.secure ? "Uçtan uca şifreli" : "Şifresiz";clicked=>{root.show-keys();}}
     Action {subtle:true;icon:@image-url("info.svg");label:root.group ? "Grup bilgisi" : "Kişi bilgisi";clicked=>{root.show-person();}}
@@ -698,7 +727,11 @@ export component Turna inherits Window {
    if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
    if root.sending: Hint {text:"Gönderiliyor…";}
    if !root.joined: Action {label:"Gruba katıl";clicked=>{root.join(root.active);}}
-   if root.joined && root.recording>0 && root.record-for==root.active: HorizontalLayout {spacing:root.wide ? 8px : 4px;
+   if root.blocked: HorizontalLayout {spacing:8px;
+    Hint {text:"Bu kişiyi engelledin. Yazışamazsınız.";horizontal-stretch:1;wrap:word-wrap;}
+    Action {label:"Engeli kaldır";clicked=>{root.block(false);}}
+   }
+   if !root.blocked && root.joined && root.recording>0 && root.record-for==root.active: HorizontalLayout {spacing:root.wide ? 8px : 4px;
     Action {subtle:true;label:root.recording==1 ? "Vazgeç" : "Sil";clicked=>{if !root.sending {root.record-drop();}}}
     if root.recording==1: HorizontalLayout {horizontal-stretch:1;spacing:8px;alignment:center;
      Rectangle {width:10px;Rectangle {width:10px;height:10px;border-radius:5px;background:Theme.alert;visible:root.record-live;}}
@@ -708,7 +741,7 @@ export component Turna inherits Window {
     if root.recording==1 && root.record-live: Action {subtle:true;label:"Durdur";clicked=>{root.record-stop();}}
     if root.recording==2 || root.record-live: Action {label:"Gönder";clicked=>{root.record-send();}}
    }
-   if root.joined && !(root.recording>0 && root.record-for==root.active): VerticalLayout {spacing:8px;
+   if !root.blocked && root.joined && !(root.recording>0 && root.record-for==root.active): VerticalLayout {spacing:8px;
     property <int> about:root.about;
     changed about=>{if self.about!=0 {message.resume();}}
     if root.about!=0: HorizontalLayout {spacing:10px;
@@ -734,6 +767,19 @@ export component Turna inherits Window {
  if root.page=="settings": Sheet {
   title:"Ayarlar";
   close=>{root.page="";}
+  Ink {text:"Profil fotoğrafı";font-weight:700;}
+  HorizontalLayout {spacing:14px;
+   Avatar {size:72px;height:72px;initial:root.account=="" ? "" : root.my-initial;face:root.my-face;}
+   VerticalLayout {alignment:center;horizontal-stretch:1;spacing:4px;
+    HorizontalLayout {spacing:6px;alignment:start;
+     Action {subtle:root.my-face.width>0;label:root.my-face.width>0 ? "Değiştir" : "Fotoğraf seç";clicked=>{root.pick-face();}}
+     if root.my-face.width>0: Action {subtle:true;label:"Kaldır";clicked=>{root.drop-face();}}
+    }
+    Hint {text:"Seni kişilerine ekleyenler görür.";wrap:word-wrap;}
+   }
+  }
+  if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
+  Rectangle {height:1px;background:Theme.line;}
   Ink {text:"Tema";font-weight:700;}
   Choice {options:["Sistem","Aydınlık","Karanlık"];value:Theme.mode;pick(i)=>{Theme.apply(i);root.look-changed();}}
   Ink {text:"Renk";font-weight:700;}
@@ -798,14 +844,46 @@ export component Turna inherits Window {
  if root.page=="person": Sheet {
   title:root.group ? "Grup bilgisi" : "Kişi bilgisi";
   close=>{root.page="";}
-  Ink {text:root.person;font-size:20px;font-weight:700;}
-  Hint {text:root.detail;wrap:word-wrap;}
+  HorizontalLayout {spacing:14px;
+   Avatar {size:72px;height:72px;initial:root.person-initial;group:root.group;face:root.person-face;}
+   VerticalLayout {alignment:center;horizontal-stretch:1;
+    Ink {text:root.person;font-size:20px;font-weight:700;}
+    Hint {text:root.detail;wrap:word-wrap;}
+   }
+  }
+  Switch {label:"Sohbeti başa sabitle";on:root.pinned;clicked=>{root.pin(!root.pinned);}}
+  if root.group && root.joined && root.my-rank==3: Ink {text:"Grubun adı";font-weight:700;}
+  if root.group && root.joined && root.my-rank==3: Field {value <=> root.contact-name;hint:"ör. Hafta sonu gezisi";enter=>{root.rename-group(root.contact-name);}}
+  if root.group && root.joined && root.my-rank==3: Action {label:"Adı kaydet";clicked=>{root.rename-group(root.contact-name);}}
+  if root.group && root.joined: Ink {text:root.crew.length==0 ? "Üyeler" : "Üyeler · " + root.crew.length;font-weight:700;}
+  if root.group && root.joined && root.my-rank>=2: Hint {text:"Yetkisini değiştirmek veya gruptan çıkarmak için üyeye dokun.";wrap:word-wrap;}
+  if root.group && root.joined: VerticalLayout {spacing:3px;
+   for m in root.crew: Rectangle {
+    property <bool> mine:!m.me && m.id!="" && (root.my-rank==3 ? m.rank<3 : root.my-rank==2 && m.rank<2);
+    property <bool> opened:mine && root.mate==m.id;
+    border-radius:11px;background:opened ? Theme.chosen : mine && touch.has-hover ? Theme.hover : transparent;
+    accessible-role:button;accessible-enabled:mine;accessible-label:m.title + ", " + m.detail;accessible-action-default=>{touch.clicked();}
+    touch:=TouchArea {enabled:mine;mouse-cursor:mine ? pointer : default;clicked=>{root.mate=opened ? "" : m.id;}}
+    VerticalLayout {padding:9px;spacing:6px;
+     HorizontalLayout {height:46px;spacing:10px;
+      Avatar {initial:m.initial;face:m.face;online:m.here ? 3 : 0;}
+      VerticalLayout {horizontal-stretch:1;alignment:center; Ink {text:m.title;font-weight:650;} Hint {text:m.detail;}}
+     }
+     if opened && root.my-rank==3: Action {subtle:true;label:m.rank==2 ? "Yöneticiliği al" : "Yönetici yap";clicked=>{root.mate="";root.set-rank(m.id,m.rank==2 ? 1 : 2);}}
+     if opened && root.my-rank==3: Sure {label:"Kurucu yap";confirm:"Evet, tam yetki ver";done=>{root.mate="";root.set-rank(m.id,3);}}
+     if opened: Sure {label:"Gruptan çıkar";confirm:"Evet, çıkar";done=>{root.mate="";root.set-rank(m.id,0);}}
+    }
+   }
+  }
   if root.waiting: Hint {text:"Ekleme isteğini henüz onaylamadı. Yine de yazabilirsin.";wrap:word-wrap;}
-  if !root.group: Ink {text:"Listendeki adı";font-weight:700;}
-  if !root.group: Field {value <=> root.contact-name;hint:"ör. Deniz";enter=>{root.add-person(root.active,root.contact-name);}}
-  if !root.group: Action {label:root.listed ? "Adı kaydet" : "Kişilere ekle";clicked=>{root.add-person(root.active,root.contact-name);}}
-  if !root.group && !root.listed: Hint {text:"Eklediğin kişi onaylarsa birbirinizin çevrimiçi olduğunu görürsünüz.";wrap:word-wrap;}
+  if !root.group && !root.blocked: Ink {text:"Listendeki adı";font-weight:700;}
+  if !root.group && !root.blocked: Field {value <=> root.contact-name;hint:"ör. Deniz";enter=>{root.add-person(root.active,root.contact-name);}}
+  if !root.group && !root.blocked: Action {label:root.listed ? "Adı kaydet" : "Kişilere ekle";clicked=>{root.add-person(root.active,root.contact-name);}}
+  if !root.group && !root.listed && !root.blocked: Hint {text:"Eklediğin kişi onaylarsa birbirinizin çevrimiçi olduğunu görürsünüz.";wrap:word-wrap;}
   if root.listed && !root.group: Sure {label:"Kişilerden çıkar";confirm:"Evet, çıkar";done=>{root.remove-person();}}
+  if !root.group && !root.blocked: Sure {label:"Engelle";confirm:"Evet, engelle";done=>{root.block(true);}}
+  if !root.group && root.blocked: Action {subtle:true;label:"Engeli kaldır";clicked=>{root.block(false);}}
+  if !root.group: Hint {text:"Engellediğin kişi sana yazamaz, çevrimiçi olduğunu göremez. Ortak gruplarda yazdıkları görünmeye devam eder.";wrap:word-wrap;}
   if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
   Rectangle {height:1px;background:Theme.line;}
   Ink {text:"Sohbet geçmişi";font-weight:700;}

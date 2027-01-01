@@ -31,6 +31,9 @@ pub fn dir(platform: &Platform) -> Option<std::path::PathBuf> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = platform;
+        #[cfg(windows)]
+        let base = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        #[cfg(not(windows))]
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -106,10 +109,16 @@ mod storage {
 #[cfg(target_os = "android")]
 #[path = "android_store.rs"]
 mod storage;
+#[cfg(windows)]
+#[path = "windows_store.rs"]
+mod storage;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, not(target_os = "android")))]
 #[test]
-#[ignore = "Yerel Secret Service oturumu gerektirir"]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "Yerel Secret Service oturumu gerektirir"
+)]
 fn keyring_cycle() {
     let login = Login {
         user: "test@example.org".into(),

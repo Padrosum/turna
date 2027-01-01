@@ -20,7 +20,7 @@ pub enum Signal {
     /// Yedeğin İndirilenler'deki adı, kaydedilemediyse boş.
     BackupSaved(Option<String>),
     Audio(crate::voice::Audio),
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     Quit,
 }
 struct Watch {
@@ -93,4 +93,72 @@ pub fn clear(chat: &str) {
 }
 pub fn closed() {
     crate::system::closed();
+}
+
+/// Yalnız kullanıcının açabildiği dosya. Windows'ta kullanıcı klasörünün izni geçerlidir.
+pub fn private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.create(true).append(true).open(path)
+}
+pub fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)
+}
+/// Dosyayı klasöre yeni bir adla yazar, var olanın üzerine yazmaz.
+#[cfg(not(target_os = "android"))]
+pub fn save_in(dir: &std::path::Path, name: &str, data: &[u8]) -> Option<String> {
+    std::fs::create_dir_all(dir).ok()?;
+    let (stem, end) = match name.rsplit_once('.') {
+        Some((stem, end)) => (stem, format!(".{end}")),
+        None => (name, String::new()),
+    };
+    for n in 0..1000 {
+        let path = match n {
+            0 => dir.join(name),
+            n => dir.join(format!("{stem} ({n}){end}")),
+        };
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                if let Err(e) = std::io::Write::write_all(&mut file, data) {
+                    eprintln!("Turna: dosya yazılamadı: {e}");
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                return path.into_os_string().into_string().ok();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                eprintln!("Turna: dosya yazılamadı: {e}");
+                return None;
+            }
+        }
+    }
+    None
+}
+/// Seçilen görseli en çok 64 MB olarak okur.
+#[cfg(not(target_os = "android"))]
+pub fn read(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(64 << 20).read_to_end(&mut data).ok()?;
+    (data.len() < 64 << 20).then_some(data)
+}
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = |data: &[u8]| save_in(dir.path(), "gezi.pdf", data).unwrap();
+        let first = save(b"bir");
+        let second = save(b"iki");
+        assert!(second.ends_with("gezi (1).pdf"), "{second}");
+        assert_eq!(std::fs::read(first).unwrap(), b"bir");
+        assert_eq!(std::fs::read(second).unwrap(), b"iki");
+    }
 }

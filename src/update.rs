@@ -3,8 +3,11 @@ use ring::{digest, signature};
 use semver::Version;
 use slint::ComponentHandle;
 use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::{io::Write, path::Path};
+#[cfg(not(target_os = "android"))]
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const BASE: &str = "https://github.com/Padrosum/turna/releases";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -15,23 +18,28 @@ struct Release {
     linux: String,
     android: String,
 }
-fn parse(bytes: &[u8], key: &[u8]) -> Result<Release> {
+/// İmzası doğrulanmış sürüm satırının parçaları.
+fn signed<'a>(bytes: &'a [u8], key: &[u8]) -> Result<Vec<&'a str>> {
     let (sig, data) = bytes.split_at_checked(64).ok_or("Eksik imza")?;
     signature::UnparsedPublicKey::new(&signature::ED25519, key)
         .verify(data, sig)
         .map_err(|_| "Geçersiz sürüm imzası")?;
-    let parts = std::str::from_utf8(data)?
-        .split_whitespace()
-        .collect::<Vec<_>>();
-    let ["turna-v1", v, linux, android] = parts.as_slice() else {
-        return Err("Sürüm bilgisi geçersiz".into());
-    };
+    Ok(std::str::from_utf8(data)?.split_whitespace().collect())
+}
+fn stable(v: &str) -> Result<Version> {
     let version = Version::parse(v)?;
     if !version.pre.is_empty() || !version.build.is_empty() {
         return Err("Kararlı sürüm gerekli".into());
     }
+    Ok(version)
+}
+fn parse(bytes: &[u8], key: &[u8]) -> Result<Release> {
+    let parts = signed(bytes, key)?;
+    let ["turna-v1", v, linux, android] = parts.as_slice() else {
+        return Err("Sürüm bilgisi geçersiz".into());
+    };
     Ok(Release {
-        version,
+        version: stable(v)?,
         linux: linux.to_string(),
         android: android.to_string(),
     })
@@ -80,21 +88,105 @@ impl Release {
         Ok(data)
     }
 }
-#[cfg(target_os = "linux")]
+/// Masaüstünde kurulu paketin türü. Her birinin kendi imzalı sürüm dosyası vardır,
+/// çünkü 0.8 ve öncesi `turna.update` içinde yeni alan kabul etmez.
+#[cfg(not(target_os = "android"))]
+struct Package {
+    /// İmzalı satırın ilk sözcüğü, başka paketin imzası yerine geçmesin diye.
+    tag: &'static str,
+    meta: &'static str,
+    asset: &'static str,
+    place: PathBuf,
+}
+#[cfg(not(target_os = "android"))]
+const APPIMAGE: [&str; 3] = [
+    "turna-appimage-v1",
+    "turna-appimage.update",
+    "Turna-x86_64.AppImage",
+];
+#[cfg(not(target_os = "android"))]
+const WINDOWS: [&str; 3] = ["turna-windows-v1", "turna-windows.update", "turna.exe"];
+#[cfg(not(target_os = "android"))]
+impl Package {
+    fn new([tag, meta, asset]: [&'static str; 3], place: PathBuf) -> Self {
+        Package {
+            tag,
+            meta,
+            asset,
+            place,
+        }
+    }
+    fn parse(&self, bytes: &[u8], key: &[u8]) -> Result<(Version, String)> {
+        match signed(bytes, key)?.as_slice() {
+            [tag, v, hash] if *tag == self.tag => Ok((stable(v)?, hash.to_string())),
+            _ => Err("Sürüm bilgisi geçersiz".into()),
+        }
+    }
+    fn latest(&self) -> Result<(Version, String)> {
+        let meta = fetch(&format!("latest/download/{}", self.meta), 4096)?;
+        self.parse(&meta, PUBLIC)
+    }
+    fn download(&self, version: &Version, hash: &str) -> Result<Vec<u8>> {
+        let data = fetch(&format!("download/v{version}/{}", self.asset), 96 << 20)?;
+        verify(&data, hash)?;
+        Ok(data)
+    }
+}
+/// Çalışan kopya AppImage veya Windows paketiyse onu verir.
+#[cfg(not(target_os = "android"))]
+fn package() -> Result<Option<Package>> {
+    let exe = std::env::current_exe()?;
+    if cfg!(windows) {
+        return Ok(Some(Package::new(WINDOWS, exe)));
+    }
+    // Bu değişkenler başka bir AppImage'dan miras kalmış olabilir.
+    let inside = std::env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir));
+    let image = std::env::var_os("APPIMAGE").filter(|_| inside);
+    Ok(image.map(|place| Package::new(APPIMAGE, place.into())))
+}
+#[cfg(not(target_os = "android"))]
 fn replace(path: &Path, data: &[u8], hash: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     verify(data, hash)?;
     let dir = path.parent().ok_or("Dizin yok")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
-    tmp.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(windows)]
+    {
+        // Çalışan program silinemez ama adı değiştirilebilir.
+        let old = old(path);
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(path, &old)?;
+        if let Err(e) = tmp.persist(path) {
+            std::fs::rename(&old, path)?;
+            return Err(e.into());
+        }
+    }
+    #[cfg(unix)]
+    {
+        tmp.persist(path)?;
+        std::fs::File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+fn old(path: &Path) -> PathBuf {
+    path.with_extension("eski.exe")
+}
+/// Önceki güncellemeden kalan dosyayı siler.
+#[cfg(windows)]
+pub fn sweep() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old(&exe));
+    }
+}
+#[cfg(not(target_os = "android"))]
 pub fn cli() -> Result<()> {
     let release = latest()?;
     println!("Turna {CURRENT} · GitHub {}", release.version);
@@ -102,21 +194,36 @@ pub fn cli() -> Result<()> {
         for android in [false, true] {
             println!("Doğrulandı: {} bayt", release.download(android)?.len());
         }
+        for kind in [APPIMAGE, WINDOWS] {
+            let package = Package::new(kind, PathBuf::new());
+            let (version, hash) = package.latest()?;
+            let size = package.download(&version, &hash)?.len();
+            println!("Doğrulandı: {} {version}, {size} bayt", package.asset);
+        }
     }
     Ok(())
 }
 
 #[cfg(target_os = "android")]
 pub type Platform = crate::system::Context;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "android"))]
 pub type Platform = ();
 
 fn check(platform: &Platform) -> Result<(String, Option<String>, bool)> {
+    #[cfg(not(target_os = "android"))]
+    if let Some(package) = package()? {
+        let (version, hash) = package.latest()?;
+        if version <= Version::parse(CURRENT)? {
+            return Ok((format!("v{CURRENT} · Güncel"), None, false));
+        }
+        replace(&package.place, &package.download(&version, &hash)?, &hash)?;
+        return Ok((format!("v{version} kuruldu · Yeniden aç"), None, true));
+    }
     let r = latest()?;
     if r.version <= Version::parse(CURRENT)? {
         return Ok((format!("v{CURRENT} · Güncel"), None, false));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = platform;
         if !cfg!(target_arch = "x86_64") {
@@ -216,7 +323,21 @@ mod tests {
         assert!(parse(&signed, public).is_err());
         assert!(parse(&signed[..30], public).is_err());
     }
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn packages_keep_apart() {
+        let rng = ring::rand::SystemRandom::new();
+        let key = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key = signature::Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let public = key.public_key().as_ref();
+        let msg = b"turna-windows-v1 0.10.0 hash\n";
+        let signed = [key.sign(msg).as_ref(), msg].concat();
+        let windows = Package::new(WINDOWS, PathBuf::new());
+        let image = Package::new(APPIMAGE, PathBuf::new());
+        assert_eq!(windows.parse(&signed, public).unwrap().1, "hash");
+        assert!(windows.parse(&signed, PUBLIC).is_err());
+        assert!(image.parse(&signed, public).is_err());
+        assert!(parse(&signed, public).is_err());
+    }
     #[test]
     fn atomic_install() {
         let dir = tempfile::tempdir().unwrap();

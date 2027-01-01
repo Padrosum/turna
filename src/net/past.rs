@@ -28,6 +28,12 @@ pub(super) struct Meta {
     pub waiting: bool,
     /// Kişi bizi eklemek istiyor.
     pub asked: bool,
+    /// Kullanıcı kişiyi engelledi.
+    pub blocked: bool,
+    /// Listenin başında durur.
+    pub pinned: bool,
+    /// Profil fotoğrafının kimliği.
+    pub face: String,
     /// Kişinin başka uygulamalarda verilmiş etiketleri.
     pub groups: Vec<String>,
     pub read: i64,
@@ -171,6 +177,15 @@ impl Session {
             }
             if meta.asked {
                 self.emit.emit(Update::Asked(chat.clone(), true));
+            }
+            if meta.blocked {
+                self.emit.emit(Update::Blocked(chat.clone(), true));
+            }
+            if meta.pinned {
+                self.emit.emit(Update::Pinned(chat.clone(), true));
+            }
+            if !meta.face.is_empty() {
+                self.recall_face(&chat, &meta.face);
             }
             self.emit.emit(Update::Read(chat.clone(), meta.read));
             let Some(store) = &self.store else { break };
@@ -744,6 +759,7 @@ impl Session {
             Cmd::Find(query) => self.find(query),
             Cmd::Until(chat, uid) => self.open_until(&chat, uid),
             Cmd::Cached(urls) => self.cached(urls),
+            Cmd::Pin(chat, on) => self.pin(chat, on),
             Cmd::Fetch(url) => self.fetch(url),
             Cmd::Clear(chat) => self.clear_chat(&chat),
             Cmd::Keep(days) => self.keep_for(days),
@@ -751,6 +767,10 @@ impl Session {
             Cmd::Restore(data, password) => self.restore(data, password),
             other => self.stash.push(other),
         }
+    }
+    pub(super) fn pin(&mut self, chat: String, on: bool) {
+        self.meta(&chat).pinned = on;
+        self.emit.emit(Update::Pinned(chat, on));
     }
     pub(super) fn read_here(&mut self, chat: &str) {
         let last = self.seen.get(chat).into_iter().flatten().map(|s| s.at);

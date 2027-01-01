@@ -1,7 +1,7 @@
 //! Linux bildirimi, görsel seçimi, ses ve tek kopya çalışma.
 use crate::{
     net::Sound,
-    shared::{Signal, signal},
+    shared::{Signal, read, save_in, signal},
     voice::Audio,
 };
 use std::{
@@ -56,35 +56,6 @@ pub fn save(_: &crate::update::Platform, name: &str, data: &[u8]) -> Option<Stri
     let dir = dir.or_else(|| Some(std::env::home_dir()?.join("Downloads")))?;
     save_in(&dir, name, data)
 }
-fn save_in(dir: &std::path::Path, name: &str, data: &[u8]) -> Option<String> {
-    std::fs::create_dir_all(dir).ok()?;
-    let (stem, end) = match name.rsplit_once('.') {
-        Some((stem, end)) => (stem, format!(".{end}")),
-        None => (name, String::new()),
-    };
-    for n in 0..1000 {
-        let path = match n {
-            0 => dir.join(name),
-            n => dir.join(format!("{stem} ({n}){end}")),
-        };
-        match std::fs::File::create_new(&path) {
-            Ok(mut file) => {
-                if let Err(e) = file.write_all(data) {
-                    eprintln!("Turna: dosya yazılamadı: {e}");
-                    let _ = std::fs::remove_file(&path);
-                    return None;
-                }
-                return path.into_os_string().into_string().ok();
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
-                eprintln!("Turna: dosya yazılamadı: {e}");
-                return None;
-            }
-        }
-    }
-    None
-}
 pub fn pick(_: &crate::update::Platform) {
     std::thread::spawn(|| {
         let filter = "Görseller | *.jpg *.jpeg *.png *.webp *.gif *.JPG *.JPEG *.PNG";
@@ -92,7 +63,7 @@ pub fn pick(_: &crate::update::Platform) {
         let kinds = "image/jpeg image/png image/webp";
         let result = match choose("Fotoğraf seç", &[&filter], &[kinds]) {
             Ok(Some(path)) => {
-                read(&path).ok_or("Fotoğraf okunamadı. En çok 64 MB'lık bir görsel seç.")
+                read(path.as_ref()).ok_or("Fotoğraf okunamadı. En çok 64 MB'lık bir görsel seç.")
             }
             Ok(None) => return,
             Err(message) => Err(message),
@@ -133,13 +104,6 @@ fn choose(title: &str, zenity: &[&str], kdialog: &[&str]) -> Result<Option<Strin
     let path = path.trim_end_matches('\n');
     Ok((out.status.success() && !path.is_empty()).then(|| path.to_owned()))
 }
-fn read(path: &str) -> Option<Vec<u8>> {
-    let mut data = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
-    file.take(64 << 20).read_to_end(&mut data).ok()?;
-    (data.len() < 64 << 20).then_some(data)
-}
-
 /// Turna zaten açıksa onu öne getirir ve `true` döner.
 pub fn already_running() -> bool {
     let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
@@ -358,16 +322,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("ses katmanı yanıt vermedi");
-    }
-    #[test]
-    fn keeps_existing_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let save = |data: &[u8]| save_in(dir.path(), "gezi.pdf", data).unwrap();
-        let first = save(b"bir");
-        let second = save(b"iki");
-        assert!(second.ends_with("gezi (1).pdf"), "{second}");
-        assert_eq!(std::fs::read(first).unwrap(), b"bir");
-        assert_eq!(std::fs::read(second).unwrap(), b"iki");
     }
     #[test]
     fn refuses_playlists() {

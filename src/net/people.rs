@@ -1,6 +1,7 @@
 //! Kişi listesi (roster), eklenme istekleri ve çevrimiçi bilgisi.
 use super::*;
 use tokio_xmpp::parsers::{
+    blocking::{Block, BlocklistResult, Unblock},
     presence::Show,
     roster::{Ask as Pending, Group, Item, Subscription},
 };
@@ -105,6 +106,7 @@ impl Session {
             (meta.listed, meta.waiting) = (false, false);
             meta.name.clear();
         }
+        self.drop_face(chat);
         self.emit.emit(Update::Unlisted(chat.into()));
     }
     pub(super) fn whole_roster(&mut self, roster: Roster) {
@@ -129,6 +131,89 @@ impl Session {
         if let Ok(roster) = Roster::try_from(payload) {
             for item in roster.items {
                 self.person(item);
+            }
+        }
+        let answer = Iq::Result {
+            to: from,
+            id,
+            from: None,
+            payload: None,
+        };
+        self.send(answer).await;
+    }
+    /// Kişiyi sunucuda engeller (XEP-0191). Hesabın bütün cihazlarında geçerlidir.
+    pub(super) async fn block(&mut self, jid: BareJid, on: bool) {
+        if !self.blocking {
+            self.emit.failed("Sunucun kişi engellemeyi desteklemiyor.");
+            return;
+        }
+        let chat = jid.to_string();
+        if jid == self.me || self.is_group(&chat) {
+            return;
+        }
+        let items = vec![jid.into()];
+        let request = if on {
+            IqRequest::Set(Block { items }.into())
+        } else {
+            IqRequest::Set(Unblock { items }.into())
+        };
+        self.ask(None, request, Ask::Block(chat, on)).await;
+    }
+    pub(super) fn mark_blocked(&mut self, chat: &str, on: bool) {
+        if self.metas.get(chat).is_some_and(|m| m.blocked) == on {
+            return;
+        }
+        self.meta(chat).blocked = on;
+        if on {
+            self.online.remove(chat);
+            self.late.remove(chat);
+            shared::clear(chat);
+            if let Some(jid) = address(chat) {
+                self.asked(&jid, false);
+            }
+        }
+        self.emit.emit(Update::Blocked(chat.into(), on));
+    }
+    /// Sunucudaki engel listesinin tamamı.
+    pub(super) fn blocklist(&mut self, payload: Option<Element>) {
+        let Some(Ok(list)) = payload.map(BlocklistResult::try_from) else {
+            return;
+        };
+        self.blocking = true;
+        let all = list.items.iter().map(Jid::to_string);
+        let all = all.filter(|j| address(j).is_some()).collect::<HashSet<_>>();
+        self.unblock_others(&all);
+        for chat in all {
+            self.mark_blocked(&chat, true);
+        }
+    }
+    fn unblock_others(&mut self, keep: &HashSet<String>) {
+        let old = self.metas.iter().filter(|(_, m)| m.blocked);
+        let old = old.map(|(c, _)| c.clone()).filter(|c| !keep.contains(c));
+        for chat in old.collect::<Vec<_>>() {
+            self.mark_blocked(&chat, false);
+        }
+    }
+    /// Başka bir cihazda değişen engel. Yalnız kendi sunucumuzdan kabul edilir.
+    pub(super) async fn blocks_pushed(&mut self, from: Option<Jid>, id: String, list: Element) {
+        if from.as_ref().is_some_and(|f| f.to_bare() != self.me) {
+            return;
+        }
+        let on = list.is("block", ns::BLOCKING);
+        let items = if on {
+            Block::try_from(list).map(|b| b.items)
+        } else {
+            Unblock::try_from(list).map(|u| u.items)
+        };
+        if let Ok(items) = items {
+            // Boş kaldırma isteği bütün engelleri kaldırır.
+            if !on && items.is_empty() {
+                self.unblock_others(&HashSet::new());
+            }
+            for jid in items.iter().map(Jid::to_string) {
+                if address(&jid).is_some() {
+                    self.mark_blocked(&jid, on);
+                }
             }
         }
         let answer = Iq::Result {
@@ -171,6 +256,13 @@ impl Session {
             return;
         }
         let place = from.resource().map(|r| r.as_str().to_owned());
+        if state > 0 && self.online.get(&chat).is_none_or(HashMap::is_empty) {
+            // Engel veya kopukluk yüzünden alınamayan anahtarlar yeniden denenir.
+            self.broken.retain(|(who, _)| *who != chat);
+            if self.devices.get(&chat).is_some_and(|d| d.ids.is_empty()) {
+                self.devices.remove(&chat);
+            }
+        }
         let all = self.online.entry(chat.clone()).or_default();
         all.insert(place.unwrap_or_default(), state);
         all.retain(|_, state| *state > 0);

@@ -1258,3 +1258,154 @@ fn manages_contacts() {
         });
     }
 }
+
+/// Profil fotoğrafı ve engelleme, hesabın öbür cihazında ve kapalıyken de geçerlidir.
+#[test]
+fn faces_and_blocks() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ada = secure("ada", &dir.path().join("ada"));
+    let other = login("ada", "test-only");
+    other.online();
+    let efe = secure("efe", &dir.path().join("efe"));
+    let friends = |user: &User, id: &str| {
+        user.wait("kişi", |u| {
+            matches!(u, Update::Contact(i, _, false) if i == id).then_some(())
+        })
+    };
+    let face = |user: &User, id: &str, on: bool| {
+        user.wait("fotoğraf", |u| {
+            matches!(u, Update::Face(i, f) if i == id && f.is_some() == on).then_some(())
+        })
+    };
+    let blocked = |user: &User, on: bool| {
+        user.wait("engel", |u| {
+            matches!(u, Update::Blocked(i, o) if i == "efe@localhost" && *o == on).then_some(())
+        })
+    };
+    ada.send(Cmd::Person(j("efe"), String::new()));
+    efe.wait("istek", |u| {
+        matches!(u, Update::Asked(_, true)).then_some(())
+    });
+    efe.send(Cmd::Answer(j("ada"), true));
+    friends(&ada, "efe@localhost");
+    friends(&efe, "ada@localhost");
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    let picture = image::RgbImage::from_fn(900, 600, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    ada.send(Cmd::Face(Some(b"bozuk".to_vec())));
+    ada.failed("görsel açılamadı");
+    ada.send(Cmd::Face(Some(png.into_inner())));
+    face(&ada, "ada@localhost", true);
+    face(&other, "ada@localhost", true);
+    face(&efe, "ada@localhost", true);
+
+    // Saklanan fotoğraf ve sabitleme sunucuya ulaşmadan da görünür.
+    efe.send(Cmd::Pin("ada@localhost".into(), true));
+    efe.wait("sabit", |u| {
+        matches!(u, Update::Pinned(i, true) if i == "ada@localhost").then_some(())
+    });
+    drop(efe);
+    std::thread::sleep(Duration::from_secs(2));
+    let vault = Some((dir.path().join("efe"), [7; 32]));
+    let efe = begin("efe", "test-only", "127.0.0.1:1".into(), vault, true);
+    efe.wait("sabit", |u| {
+        matches!(u, Update::Pinned(i, true) if i == "ada@localhost").then_some(())
+    });
+    face(&efe, "ada@localhost", true);
+    drop(efe);
+    std::thread::sleep(Duration::from_secs(1));
+    let efe = secure("efe", &dir.path().join("efe"));
+    ada.send(Cmd::Face(None));
+    face(&efe, "ada@localhost", false);
+    face(&other, "ada@localhost", false);
+
+    ada.send(Cmd::Block(j("efe"), true));
+    blocked(&ada, true);
+    blocked(&other, true);
+    efe.wait("çevrimdışı", |u| {
+        matches!(u, Update::Presence(i, 0) if i == "ada@localhost").then_some(())
+    });
+    efe.send(Cmd::Text(j("ada"), "GIZLI-engelli".into()));
+    std::thread::sleep(Duration::from_secs(2));
+    // Yeni giren cihaz engeli sunucudan öğrenir.
+    let third = login("ada", "test-only");
+    blocked(&third, true);
+    third.send(Cmd::Block(j("efe"), false));
+    blocked(&ada, false);
+    efe.wait("yeniden çevrimiçi", |u| {
+        matches!(u, Update::Presence(i, 3) if i == "ada@localhost").then_some(())
+    });
+    efe.send(Cmd::Text(j("ada"), "GIZLI-serbest".into()));
+    let first = ada.wait("ilk mesaj", |u| match u {
+        Update::Line(l) if !l.own => Some(l.text.clone()),
+        _ => None,
+    });
+    assert_eq!(first, "GIZLI-serbest");
+}
+
+/// Yetkiler, üye çıkarma ve grubun adı.
+#[test]
+fn manages_groups() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let [ada, efe, can] = ["ada", "efe", "can"].map(|n| secure(n, &dir.path().join(n)));
+    ada.send(Cmd::Create("Göl".into(), vec![j("efe"), j("can")], true));
+    let mut id = String::new();
+    for user in [&efe, &can] {
+        id = user.wait("davet", |u| match u {
+            Update::Invited(room, _) => Some(room.clone()),
+            _ => None,
+        });
+        user.send(Cmd::Join(id.clone()));
+        user.joined(&id);
+    }
+    let room = address(&id).unwrap();
+    // Grubu gören kişinin yetkisi ve üyelerin beklenen yetkileri.
+    let crew = |user: &User, mine: u8, want: &[(&str, u8)]| {
+        user.wait(&format!("üyeler {mine} {want:?}"), |u| match u {
+            Update::Crew(r, m, all) if *r == id && *m == mine => {
+                let all = all.iter().map(|m| (m.jid.as_str(), m.rank));
+                all.eq(want.iter().copied()).then_some(())
+            }
+            _ => None,
+        })
+    };
+    let (a, e, c) = ("ada@localhost", "efe@localhost", "can@localhost");
+    for user in [&ada, &efe] {
+        user.send(Cmd::Crew(room.clone()));
+    }
+    crew(&ada, 3, &[(a, 3), (c, 1), (e, 1)]);
+    crew(&efe, 1, &[(a, 3), (c, 1), (e, 1)]);
+    efe.send(Cmd::Rank(room.clone(), j("can"), 0));
+    efe.failed("kabul etmedi");
+
+    ada.send(Cmd::Rank(room.clone(), j("efe"), 2));
+    crew(&ada, 3, &[(a, 3), (e, 2), (c, 1)]);
+    crew(&efe, 2, &[(a, 3), (e, 2), (c, 1)]);
+    efe.send(Cmd::Rename(room.clone(), "Olmaz".into()));
+    efe.failed("yalnız kurucu");
+
+    efe.send(Cmd::Rank(room.clone(), j("can"), 0));
+    can.failed("çıkarıldın");
+    crew(&efe, 2, &[(a, 3), (e, 2)]);
+    crew(&ada, 3, &[(a, 3), (e, 2)]);
+    can.send(Cmd::Join(id.clone()));
+    can.failed("davet iste");
+
+    ada.send(Cmd::Rename(room.clone(), "Yeni Göl".into()));
+    for user in [&ada, &efe] {
+        user.wait("yeni ad", |u| {
+            matches!(u, Update::Group(r, Some(n), _) if *r == id && n == "Yeni Göl").then_some(())
+        });
+    }
+    // Ad değişince grup gizli ve şifreli kalır, çıkarılan kişi okuyamaz.
+    can.send(Cmd::Join(id.clone()));
+    can.failed("davet iste");
+    ada.send(Cmd::Text(room.clone(), "GIZLI-sonra".into()));
+    assert_eq!(efe.sealed("GIZLI-sonra").0, id);
+
+    ada.send(Cmd::Rank(room.clone(), j("efe"), 1));
+    crew(&efe, 1, &[(a, 3), (e, 1)]);
+}
