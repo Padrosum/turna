@@ -28,6 +28,8 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
 - **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
 - **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
+- **Yanıtla, düzelt, tepki ver.** Mesaja dokun: emojiyle tepki ver, alıntılayarak yanıtla veya kendi mesajını düzenle.
+- **Okunduğunu gör.** Karşı taraf yazarken “yazıyor…”, mesajların altında “İletildi” ve “Okundu” görünür. İstersen kendi bilgini göndermeyi kapatırsın.
 - **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
 - **Dosya ve video gönder.** Ataşa dokun, 100 MB’a kadar her tür dosyayı seç. Gelen dosya İndirilenler’e kaydedilir ve oradan açılır.
 - **Sesli mesaj gönder.** Mikrofona dokun, konuş, istersen önce dinle, sonra gönder. Gelen sesli mesaj sohbetin içinde çalar.
@@ -89,9 +91,24 @@ Ataş düğmesi her tür dosyayı **olduğu gibi** gönderir. Dosya olarak seçt
 - Şifreli sohbette dosyanın adı sunucuya verilmez, karşı taraf da onu `dosya.pdf` gibi görür. Sunucu yalnız boyutunu ve uzantısını öğrenir.
 - Android’de dosya indirmek için Android 10 veya üstü gerekir.
 
-## Mesaj silme
+## Yanıt, düzenleme ve tepki
 
-Mesaja dokununca altında seçenekler çıkar. Açık fotoğrafta **Sil…** düğmesini kullan.
+Mesaja dokununca altında seçenekler çıkar. Açık fotoğrafta **Seçenekler** düğmesini kullan.
+
+- **Yanıtla** mesajı alıntılar. Yanıtı (XEP-0461) desteklemeyen uygulamalar alıntıyı `>` ile başlayan satır olarak görür.
+- **Düzenle** kendi metin mesajlarında vardır, değişen mesajda “düzenlendi” yazar. Düzenlemeyi (XEP-0308) desteklemeyen uygulamalarda yeni metin ayrı bir mesaj olarak görünür. Karşı taraf eski metni görmüş olabilir.
+- **Tepki** için emojilerden birine dokun, aynısına yeniden dokununca geri alınır (XEP-0444). Mesaj başına bir tepkin olur.
+
+Şifreli sohbette yanıtın ve düzenlemenin metni de şifrelidir. **Tepkinin emojisi ve hangi mesaja bağlı olduğu şifrelenmez**, sunucu bunları görebilir. Şifreli bir mesajın şifresiz gelen düzenlemesi uygulanmaz.
+
+## Yazıyor, iletildi ve okundu
+
+- **İletildi** mesajın karşı tarafın uygulamasına ulaştığını, **Okundu** sohbetin açıldığını gösterir. Yazının altında durduğu mesajdan öncekiler için de geçerlidir. Karşı tarafın uygulaması desteklemiyorsa veya bilgiyi kapattıysa hiçbir şey yazmaz.
+- Gruplarda yalnız kimin yazdığı görünür, okundu bilgisi yoktur.
+- **Ayarlar**’daki **Yazdığımı ve okuduğumu bildir**’i kapatırsan karşı taraf bunları görmez. Mesajın sana ulaştığı yine bildirilir.
+- Listende olmayan ve hiç yazmadığın birine bu bilgilerin hiçbiri gitmez. Bu bilgiler şifrelenmez, sunucu görebilir.
+
+## Mesaj silme
 
 - **Herkesten sil** yalnız kendi mesajlarında vardır. Karşı tarafa ve diğer cihazlarına silme isteği (XEP-0424) gider, mesajın yerinde “Bu mesaj silindi” yazar. İsteği desteklemeyen uygulamalarda mesaj görünmeyi sürdürür. Karşı taraf mesajı silinmeden önce okumuş olabilir.
 - **Benden sil** mesajı yalnız bu cihazdan kaldırır, yeniden açılışta da geri gelmez.
@@ -155,7 +172,7 @@ Uygulama açılmıyorsa yukarıdaki bağlantıdan güncel APK’yı indirip mevc
 <details>
 <summary>Fotoğraf gönderemiyorum. Neden?</summary>
 
-Sunucunun dosya yüklemeyi (XEP-0363) desteklemesi gerekir. Desteklemiyorsa Turna bunu sohbette söyler. Mesajın konuşmada görünmesi, karşı tarafın teslim aldığı veya okuduğu anlamına gelmez.
+Sunucunun dosya yüklemeyi (XEP-0363) desteklemesi gerekir. Desteklemiyorsa Turna bunu sohbette söyler. Mesajın altında **İletildi** yazmıyorsa karşı tarafa ulaştığı bilinmiyor demektir.
 
 </details>
 

@@ -93,6 +93,13 @@ public final class MainActivity extends NativeActivity {
             }
         });
     }
+    /** Yazı kutusunu uygulama değiştirdi. Klavye yarım sözcüğünü unutmazsa sonraki mesaja yazar. */
+    public void resetKeyboard() {
+        runOnUiThread(() -> {
+            android.view.View view = getCurrentFocus();
+            if (view != null) getSystemService(android.view.inputmethod.InputMethodManager.class).restartInput(view);
+        });
+    }
     public void pickFile() {
         runOnUiThread(() -> {
             try {

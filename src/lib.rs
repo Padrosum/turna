@@ -8,6 +8,7 @@ mod shared;
 #[cfg_attr(target_os = "android", path = "android.rs")]
 #[cfg_attr(not(target_os = "android"), path = "desktop.rs")]
 mod system;
+mod talk;
 mod update;
 mod voice;
 use net::{Cmd, Line, Update, address};
@@ -15,7 +16,7 @@ use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Reaction, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -34,6 +35,8 @@ struct Chat {
     group: bool,
     joined: bool,
     members: usize,
+    /// Şu an yazanlar ve son haberleri.
+    typing: Vec<(String, std::time::Instant)>,
 }
 impl Chat {
     fn unread(&self) -> usize {
@@ -53,7 +56,9 @@ impl Chat {
         }
     }
     fn detail(&self) -> String {
-        if self.group && self.joined {
+        if let Some(typers) = self.typers() {
+            typers
+        } else if self.group && self.joined {
             format!("{} kişi · {}", self.members, self.id)
         } else {
             self.id.clone()
@@ -82,6 +87,7 @@ impl Chat {
                 format!("{who}{text}")
             })
             .unwrap_or_else(|| self.id.clone());
+        let preview = self.typers().unwrap_or(preview);
         Peer {
             id: self.id.clone().into(),
             initial: title
@@ -136,6 +142,8 @@ struct Look {
     mode: i32,
     accent: i32,
     scale: f32,
+    /// Yazdığımız ve okuduğumuz karşı tarafa bildirilsin.
+    telling: bool,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -143,6 +151,7 @@ impl Default for Look {
             mode: 0,
             accent: 0,
             scale: 1.,
+            telling: true,
         }
     }
 }
@@ -197,6 +206,10 @@ struct State {
     secure: HashMap<String, bool>,
     /// Yeni gruba seçilen kişiler.
     guests: Vec<String>,
+    /// Yazdığımızın bildirildiği sohbet ve son tuşun zamanı.
+    composing: Option<(String, std::time::Instant)>,
+    /// Düzenlemeden önceki taslak.
+    kept: String,
     out: Option<tokio::sync::mpsc::Sender<Cmd>>,
     updates: Option<Receiver<Update>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -285,11 +298,37 @@ impl State {
             },
             emoji: only_emoji(&m.text),
             own: m.own,
-            time: if secure && !m.secure {
-                format!("şifresiz · {}", m.time).into()
-            } else {
-                m.time.as_str().into()
-            },
+            time: [
+                (secure && !m.secure).then_some("şifresiz"),
+                Some(m.time.as_str()),
+                (m.edited && !m.gone).then_some("düzenlendi"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into(),
+            editable: m.own && !m.gone && m.link.is_empty(),
+            quote_who: m
+                .quote
+                .as_ref()
+                .map(|q| q.0.as_str().into())
+                .unwrap_or_default(),
+            quote: m
+                .quote
+                .as_ref()
+                .map(|q| q.1.as_str().into())
+                .unwrap_or_default(),
+            mine: m.mine.as_str().into(),
+            reactions: model(
+                m.reactions
+                    .iter()
+                    .map(|(emoji, count)| Reaction {
+                        emoji: emoji.into(),
+                        count: *count as i32,
+                    })
+                    .collect(),
+            ),
             sender: if m.own {
                 SharedString::default()
             } else {
@@ -334,10 +373,11 @@ impl State {
             c.read = c.last();
             system::clear(&c.id);
             if let Some(out) = &self.out {
-                let _ = out.try_send(Cmd::Read(c.id.clone()));
+                let _ = out.try_send(Cmd::Read(c.id.clone(), w.get_telling()));
             }
         }
         self.voice.show(w);
+        self.pulse(w);
         w.set_linked(self.linked);
         w.set_people(model(self.chats.iter().map(Chat::peer).collect()));
         if let Some(c) = self.chats.iter().find(|c| c.id == active.as_str()) {
@@ -350,9 +390,21 @@ impl State {
             w.set_archive(self.archive);
             let secure = self.secure.get(&c.id) == Some(&true);
             w.set_secure(secure);
-            w.set_lines(model(
-                c.lines.iter().map(|m| self.entry(m, secure)).collect(),
-            ));
+            let mut lines = c
+                .lines
+                .iter()
+                .map(|m| self.entry(m, secure))
+                .collect::<Vec<_>>();
+            // Durum yalnız ulaştığı son mesajda yazar, öncekiler için de geçerlidir.
+            let mut best = 0;
+            for (line, m) in lines.iter_mut().zip(&c.lines).rev() {
+                if m.own && !m.gone && m.tick > best {
+                    best = m.tick;
+                    let state = if best == 2 { "Okundu" } else { "İletildi" };
+                    line.time = format!("{} · {state}", line.time).into();
+                }
+            }
+            w.set_lines(model(lines));
             // Eski mesajlar yüklenince yerinde kal, yeni mesajda sona in.
             let shown = (c.id.clone(), c.last());
             if shown != self.shown {
@@ -394,6 +446,8 @@ impl State {
         w.set_guests(model(list.collect()));
     }
     fn select(&mut self, w: &Turna, id: &str) {
+        self.hush();
+        self.drop_about(w);
         if !w.get_active().is_empty() {
             let draft = w.get_draft().to_string();
             if let Some(c) = self
@@ -454,6 +508,9 @@ impl State {
         w.set_online(false);
         w.set_busy(false);
         w.set_sending(false);
+        w.set_about(0);
+        w.set_about_edit(false);
+        w.set_pulse(false);
         w.set_viewing(false);
         w.set_page("".into());
         w.set_password("".into());
@@ -534,7 +591,11 @@ impl State {
             Update::Link(linked) => {
                 self.linked = linked;
                 if !linked {
-                    self.chats.iter_mut().for_each(|c| c.loading = false);
+                    self.composing = None;
+                    for c in &mut self.chats {
+                        c.loading = false;
+                        c.typing.clear();
+                    }
                 }
             }
             Update::Archive(more) => {
@@ -583,20 +644,41 @@ impl State {
                 c.joined = false;
                 self.line(Line {
                     uid: -1,
-                    gone: false,
                     chat: id,
-                    sender: String::new(),
                     text: format!("{by} seni bu gruba davet etti."),
-                    link: String::new(),
-                    own: false,
                     unread: true,
                     // Davet sunucu bilgisidir, şifresiz mesaj gibi işaretlenmez.
                     secure: true,
                     at: chrono::Local::now().timestamp_millis(),
                     time: net::clock(chrono::Local::now()),
+                    ..Default::default()
                 });
             }
-            Update::Line(line) => self.line(line),
+            Update::Line(line) => {
+                if !line.own {
+                    self.typing(&line.chat, &line.sender, false);
+                }
+                self.line(line);
+            }
+            Update::Typing(id, sender, on) => self.typing(&id, &sender, on),
+            Update::Edited(id, uid, text, link) => {
+                if let Some(line) = self.known(&id, uid) {
+                    line.text = text;
+                    line.link = link;
+                    line.edited = true;
+                }
+            }
+            Update::Reacted(id, uid, all, mine) => {
+                if let Some(line) = self.known(&id, uid) {
+                    line.reactions = all;
+                    line.mine = mine;
+                }
+            }
+            Update::Ticked(id, uid, tick) => {
+                if let Some(line) = self.known(&id, uid) {
+                    line.tick = tick;
+                }
+            }
             Update::Photo(url, pixels) => {
                 self.shot(url, pixels.map_or(Shot::Failed, Shot::Ready));
             }
@@ -615,6 +697,9 @@ impl State {
                 }
             }
             Update::Erased(id, uid, note) => {
+                if w.get_about() == uid {
+                    self.drop_about(w);
+                }
                 let c = self.chat(&id);
                 let Some(at) = c.lines.iter().position(|l| l.uid == uid) else {
                     return;
@@ -623,6 +708,8 @@ impl State {
                 let link = std::mem::take(&mut line.link);
                 line.text.clear();
                 line.gone = true;
+                line.quote = None;
+                line.reactions.clear();
                 line.unread = false;
                 if !note {
                     c.lines.remove(at);
@@ -654,6 +741,11 @@ impl State {
                 w.set_info(msg.into());
             }
         }
+    }
+    /// Ekranda duran mesaj.
+    fn known(&mut self, chat: &str, uid: i32) -> Option<&mut Line> {
+        let c = self.chats.iter_mut().find(|c| c.id == chat)?;
+        c.lines.iter_mut().find(|l| l.uid == uid)
     }
     fn line(&mut self, line: Line) {
         let c = self.chat(&line.chat);
@@ -763,6 +855,7 @@ pub fn run(platform: update::Platform) {
     } else {
         3
     });
+    w.set_telling(look.telling);
     let theme = w.global::<Theme>();
     theme.set_accent(look.accent);
     theme.set_scale(look.scale);
@@ -778,6 +871,7 @@ pub fn run(platform: update::Platform) {
             mode: theme.get_mode(),
             accent: theme.get_accent(),
             scale: theme.get_scale(),
+            telling: w.get_telling(),
         };
         look.save(&context);
     });
@@ -889,11 +983,19 @@ pub fn run(platform: update::Platform) {
         if body.is_empty() {
             return;
         }
-        let s = s.borrow();
+        let mut s = s.borrow_mut();
+        let cmd = match (w.get_about(), w.get_about_edit()) {
+            (0, _) => Cmd::Text(j, body),
+            (uid, false) => Cmd::Reply(j, body, uid),
+            (uid, true) => Cmd::Edit(j, body, uid),
+        };
         if !s.linked {
             w.set_info("Bağlantı yok. Bağlanınca tekrar gönder.".into());
-        } else if s.send(&w, Cmd::Text(j, body)) {
-            w.set_draft("".into());
+        } else if s.send(&w, cmd) {
+            // Mesaj "yazıyor"u da bitirir.
+            s.composing = None;
+            s.rewrite(&w, "");
+            s.drop_about(&w);
         }
     });
     let ui = callback();
@@ -1024,6 +1126,39 @@ pub fn run(platform: update::Platform) {
             return;
         }
         s.send(&w, Cmd::Erase(w.get_active().into(), uid, everyone));
+    });
+    let ui = callback();
+    w.on_begin_about(move |uid, edit| {
+        let (w, s) = ui();
+        s.borrow_mut().begin_about(&w, uid, edit);
+    });
+    let ui = callback();
+    w.on_drop_about(move || {
+        let (w, s) = ui();
+        s.borrow_mut().drop_about(&w);
+    });
+    let ui = callback();
+    w.on_react(move |uid, emoji| {
+        let (w, s) = ui();
+        let s = s.borrow();
+        if s.linked {
+            s.send(&w, Cmd::React(w.get_active().into(), uid, emoji.into()));
+        } else {
+            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+        }
+    });
+    let ui = callback();
+    w.on_typed(move || {
+        let (w, s) = ui();
+        s.borrow_mut().typed(&w);
+    });
+    let ui = callback();
+    w.on_typing_tick(move || {
+        let (w, s) = ui();
+        let mut s = s.borrow_mut();
+        if s.typing_tick(&w) {
+            s.refresh(&w);
+        }
     });
     let ui = callback();
     w.on_set_secure(move |on| {
@@ -1377,6 +1512,7 @@ fn preview(w: &Turna, s: &mut State) {
             secure: !text.starts_with("Göl"),
             at: clock.get().timestamp_millis(),
             time: net::clock(clock.get()),
+            ..Default::default()
         })
     };
     if mode.contains("chat") || mode.contains("group") {
@@ -1466,6 +1602,21 @@ fn preview(w: &Turna, s: &mut State) {
             chat[0].gone = true;
             s.refresh(w);
             w.set_marked(uid);
+        }
+        if mode.contains("about") {
+            let lines = &mut s.chat(ada).lines;
+            let n = lines.len();
+            lines[n - 2].reactions = vec![("👍".into(), 1), ("❤️".into(), 2)];
+            lines[n - 2].mine = "❤️".into();
+            lines[1].quote = Some(("Ada Yılmaz".into(), "Göl kenarında buluşalım mı?".into()));
+            lines[1].edited = true;
+            lines[1].tick = 2;
+            lines[n - 1].tick = 1;
+            let (uid, last) = (lines[n - 2].uid, lines[1].uid);
+            s.update(w, Update::Typing(ada.into(), String::new(), true));
+            s.refresh(w);
+            w.set_marked(uid);
+            s.begin_about(w, last, mode.contains("edit"));
         }
         if mode.contains("dark") {
             theme.invoke_apply(2);

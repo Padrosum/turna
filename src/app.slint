@@ -42,7 +42,8 @@ export struct Guest { id:string, title:string, chosen:bool }
 /// Durum: 0 engelli, 1 güvenilir, 2 doğrulanmış, 3 onay bekliyor.
 export struct Key { who:string, text:string, id:string, state:int }
 export struct Peer { id:string, title:string, initial:string, preview:string, badge:string, time:string, group:bool }
-export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string }
+export struct Reaction { emoji:string, count:int }
+export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string, editable:bool, quote-who:string, quote:string, reactions:[Reaction], mine:string }
 export struct Spliced { text:string, at:int }
 struct Shelf { name:string, icon:string, items:[string] }
 /// Ekran klavyesinde henüz bitmemiş sözcük, kutu odağı bırakınca metne yazılır.
@@ -125,6 +126,9 @@ component Field inherits Rectangle {
  callback enter;
  callback splice(string,int,string)->Spliced;
  callback focused;
+ callback typed;
+ private property <string> unfinished:edit.preedit-text;
+ changed unfinished=>{if self.unfinished!="" {root.typed();}}
  property <bool> typing:edit.preedit-text!="";
  /// Klavyede henüz bitmemiş sözcük de sayılır.
  out property <bool> empty:value=="" && edit.preedit-text=="";
@@ -134,12 +138,19 @@ component Field inherits Rectangle {
   edit.set-selection-offsets(next.at,next.at);
  }
  public function release() { edit.clear-focus(); }
+ /// Odak zaten buradaysa Android klavyeyi açmaz, bu yüzden önce bırakılır.
+ public function resume() {
+  edit.clear-focus();
+  edit.focus();
+  let last = root.splice(edit.text,1000000000,"").at;
+  edit.set-selection-offsets(last,last);
+ }
  forward-focus:edit;
  min-height:48px; preferred-height:48px; max-height:48px; min-width:40px;
  background:Theme.field; border-width:1px; border-color:edit.has-focus ? Theme.focus : Theme.edge; border-radius:10px;
  if empty: Hint { x:14px; width:parent.width - 28px; text:root.hint; font-size:15px * Theme.scale; }
  changed typing=>{Typing.on=typing;}
- edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:Theme.ink; font-size:16px * Theme.scale; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} changed has-focus=>{if self.has-focus {root.focused();}} }
+ edit:=TextInput { x:14px; width:parent.width - 28px; height:100%; single-line:true; color:Theme.ink; font-size:16px * Theme.scale; vertical-alignment:center; input-type:root.secret ? password : text; accepted=>{root.enter();} edited=>{root.typed();} changed has-focus=>{if self.has-focus {root.focused();}} }
 }
 component Emojis inherits Rectangle {
  callback pick(string);
@@ -266,6 +277,20 @@ export component Turna inherits Window {
  /// Silme düğmeleri açık olan mesaj.
  in-out property <int> marked;
  callback erase(int,bool);
+ /// Yanıtlanan veya düzenlenen mesaj.
+ in-out property <int> about;
+ in-out property <bool> about-edit;
+ in-out property <string> about-title;
+ in-out property <string> about-text;
+ callback begin-about(int,bool);
+ callback drop-about();
+ callback react(int,string);
+ /// Yazdığımız ve okuduğumuz bildirilsin mi.
+ in-out property <bool> telling:true;
+ in-out property <bool> pulse;
+ callback typed();
+ callback typing-tick();
+ Timer {interval:1s;running:root.pulse;triggered=>{root.typing-tick();}}
  callback browse(string);
  /// Kayıt: 0 yok, 1 sürüyor, 2 gönderilmeyi bekliyor.
  in-out property <int> recording;
@@ -343,6 +368,7 @@ export component Turna inherits Window {
   if viewing {viewing=false;return true;}
   if picking {picking=false;return true;}
   if marked!=0 {marked=0;return true;}
+  if about!=0 {drop-about();return true;}
   if page!="" {page="";return true;}
   if active!="" && !wide {open("");return true;}
   return false;
@@ -480,21 +506,47 @@ export component Turna inherits Window {
      if root.older && !root.loading: Action {subtle:true;label:"Daha eski mesajlar";clicked=>{root.load-older();}}
      for m in root.lines: Rectangle {
       property <bool> marked:m.uid>0 && root.marked==m.uid;
-      height:bubble.height + (marked ? 50px : 0px);
-      if marked: HorizontalLayout {
-       y:bubble.height + 4px;height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
-       Action {subtle:true;label:"Benden sil";clicked=>{root.marked=0;root.erase(m.uid,false);}}
-       if m.own && !m.gone: Action {subtle:true;label:"Herkesten sil";clicked=>{root.marked=0;root.erase(m.uid,true);}}
+      property <bool> full:!m.gone && root.joined;
+      height:bubble.height + (marked ? (full ? 146px : 50px) : 0px);
+      if marked: VerticalLayout {
+       y:bubble.height + 4px;height:full ? 138px : 46px;
+       if full: HorizontalLayout {
+        height:46px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
+        for emoji in ["👍","❤️","😂","😮","😢","🙏"]: Rectangle {
+         width:46px;border-radius:23px;background:m.mine==emoji ? Theme.chosen : over.has-hover ? Theme.hover : transparent;
+         accessible-role:button;accessible-label:m.mine==emoji ? emoji + " tepkisini geri al" : emoji + " tepkisi ver";accessible-action-default=>{over.clicked();}
+         Text {text:emoji;color:Theme.ink;font-family:Theme.emoji;font-size:25px;horizontal-alignment:center;vertical-alignment:center;width:100%;height:100%;}
+         over:=TouchArea {mouse-cursor:pointer;clicked=>{root.marked=0;root.react(m.uid,emoji);}}
+        }
+       }
+       if full: HorizontalLayout {
+        height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
+        Action {subtle:true;label:"Yanıtla";clicked=>{root.marked=0;root.begin-about(m.uid,false);}}
+        if m.editable: Action {subtle:true;label:"Düzenle";clicked=>{root.marked=0;root.begin-about(m.uid,true);}}
+       }
+       HorizontalLayout {
+        height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
+        Action {subtle:true;label:"Benden sil";clicked=>{root.marked=0;root.erase(m.uid,false);}}
+        if m.own && !m.gone: Action {subtle:true;label:"Herkesten sil";clicked=>{root.marked=0;root.erase(m.uid,true);}}
+       }
       }
       bubble:=Rectangle {
        property <bool> shot:m.photo.width>0;
-       width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : m.voice || m.file!="" ? 250px : 220px),who.preferred-width + 28px));
+       width:shot ? min(parent.width * 0.84,300px) : min(parent.width * 0.84,max(max(78px,m.link=="" ? body.preferred-width + 28px : m.voice || m.file!="" ? 250px : 220px),max(m.quote=="" ? 0px : 220px,max(foot.preferred-width,who.preferred-width) + 28px)));
        height:content.preferred-height; y:0px; x:m.own ? parent.width - self.width : 0px;
        border-radius:15px; background:m.own ? Theme.own : Theme.other;
-       accessible-role:list-item;accessible-label:m.voice ? "Sesli mesaj" : m.file!="" ? m.file : m.body;accessible-action-default=>{root.marked=marked ? 0 : m.uid;}
+       accessible-role:list-item;accessible-label:(m.quote=="" ? "" : "Yanıt: " + m.quote + ". ") + (m.voice ? "Sesli mesaj" : m.file!="" ? m.file : m.body) + ", " + m.time;accessible-action-default=>{root.marked=marked ? 0 : m.uid;}
        TouchArea {clicked=>{root.marked=marked ? 0 : m.uid;}}
        content:=VerticalLayout { padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:7px;spacing:3px;
         who:=Text {text:m.sender;visible:m.sender!="";height:m.sender=="" ? 0px : self.preferred-height;overflow:elide;font-size:13px;font-weight:700;color:Theme.alert;}
+        if m.quote!="": Rectangle {
+         border-radius:7px;clip:true;background:m.own ? #ffffff24 : Theme.hover;
+         Rectangle {x:0px;width:3px;background:m.own ? #ffffff : Theme.primary;}
+         VerticalLayout {padding-left:11px;padding-right:8px;padding-top:5px;padding-bottom:6px;spacing:1px;
+          if m.quote-who!="": Text {text:m.quote-who;font-size:13px * Theme.scale;font-weight:700;color:m.own ? #ffffff : Theme.ink;overflow:elide;}
+          Text {text:m.quote;font-size:13px * Theme.scale;color:m.own ? Theme.own-time : Theme.hint;overflow:elide;wrap:no-wrap;}
+         }
+        }
         if shot: Image {
          source:m.photo;image-fit:contain;height:min(self.width * m.photo.height / m.photo.width,380px);
          accessible-role:button;accessible-label:"Fotoğrafı büyüt";accessible-action-default=>{big.clicked();}
@@ -504,7 +556,16 @@ export component Turna inherits Window {
         if m.file!="": FileRow {light:m.own;name:m.file;text:m.status;clicked=>{root.fetch(m.link);}}
         if m.link!="" && !shot && !m.voice && m.file=="": Action {subtle:!m.own;label:m.status;clicked=>{root.fetch(m.link);}}
         body:=Text {visible:m.link=="";height:m.link=="" ? self.preferred-height : 0px;text:m.body;wrap:word-wrap;color:m.gone ? (m.own ? Theme.own-time : Theme.hint) : m.own ? #ffffff : Theme.text;font-italic:m.gone;font-size:(m.emoji ? 36px : 16px) * Theme.scale;font-family:m.emoji ? Theme.emoji : "";}
-        Text {text:m.time;horizontal-alignment:right;font-size:11px;color:m.own ? Theme.own-time : Theme.hint;}
+        foot:=HorizontalLayout {spacing:6px;
+         for r in m.reactions: Rectangle {
+          border-radius:12px;height:24px;background:m.own ? #ffffff24 : Theme.hover;
+          HorizontalLayout {padding-left:7px;padding-right:7px;spacing:3px;
+           Text {text:r.emoji;font-family:Theme.emoji;font-size:14px;color:m.own ? #ffffff : Theme.ink;vertical-alignment:center;}
+           if r.count>1: Text {text:r.count;font-size:12px;color:m.own ? #ffffff : Theme.ink;vertical-alignment:center;}
+          }
+         }
+         Text {text:m.time;horizontal-stretch:1;horizontal-alignment:right;vertical-alignment:center;font-size:11px;color:m.own ? Theme.own-time : Theme.hint;}
+        }
        }
       }
      }
@@ -524,13 +585,23 @@ export component Turna inherits Window {
     if root.recording==2 || root.record-live: Action {label:"Gönder";clicked=>{root.record-send();}}
    }
    if root.joined && !(root.recording>0 && root.record-for==root.active): VerticalLayout {spacing:8px;
+    property <int> about:root.about;
+    changed about=>{if self.about!=0 {message.resume();}}
+    if root.about!=0: HorizontalLayout {spacing:10px;
+     Rectangle {width:3px;border-radius:1px;background:Theme.primary;}
+     VerticalLayout {horizontal-stretch:1;alignment:center;
+      Ink {text:root.about-title;font-weight:700;font-size:13px * Theme.scale;}
+      Hint {text:root.about-text;}
+     }
+     Action {subtle:true;label:"Vazgeç";clicked=>{root.drop-about();}}
+    }
     HorizontalLayout {spacing:root.wide ? 8px : 4px;
-     if root.wide || message.empty: Action {subtle:true;icon:@image-url("clip.svg");label:"Dosya veya video gönder";clicked=>{if !root.sending {root.pick-file();}}}
-     if root.wide || message.empty: Action {subtle:true;icon:@image-url("photo.svg");label:"Fotoğraf gönder";clicked=>{if !root.sending {root.pick();}}}
+     if root.about==0 && (root.wide || message.empty): Action {subtle:true;icon:@image-url("clip.svg");label:"Dosya veya video gönder";clicked=>{if !root.sending {root.pick-file();}}}
+     if root.about==0 && (root.wide || message.empty): Action {subtle:true;icon:@image-url("photo.svg");label:"Fotoğraf gönder";clicked=>{if !root.sending {root.pick();}}}
      Action {subtle:true;icon:@image-url("emoji.svg");label:root.picking ? "Emojileri kapat" : "Emoji ekle";clicked=>{if !root.wide {message.release();} root.picking=!root.picking;}}
-     message:=Field {value <=> root.draft;hint:root.secure ? "Şifreli mesaj yaz" : "Mesaj yaz";horizontal-stretch:1;enter=>{root.send();}splice(t,at,s)=>{return root.splice(t,at,s);}focused=>{if !root.wide {root.picking=false;}}}
-     if message.empty: Action {icon:@image-url("mic.svg");label:"Sesli mesaj kaydet";clicked=>{if !root.sending {if !root.wide {message.release();} root.picking=false;root.record();}}}
-     if !message.empty: Action {label:"Gönder";clicked=>{root.send();if Typing.taken {message.focus();}}}
+     message:=Field {value <=> root.draft;hint:root.secure ? "Şifreli mesaj yaz" : "Mesaj yaz";horizontal-stretch:1;enter=>{root.send();}splice(t,at,s)=>{return root.splice(t,at,s);}focused=>{if !root.wide {root.picking=false;}}typed=>{root.typed();}}
+     if message.empty && root.about==0: Action {icon:@image-url("mic.svg");label:"Sesli mesaj kaydet";clicked=>{if !root.sending {if !root.wide {message.release();} root.picking=false;root.record();}}}
+     if !message.empty || root.about!=0: Action {label:root.about-edit ? "Kaydet" : "Gönder";clicked=>{root.send();if Typing.taken {message.focus();}}}
     }
     if root.picking: Emojis {pick(s)=>{message.insert(s);}}
    }
@@ -552,6 +623,10 @@ export component Turna inherits Window {
   }
   Ink {text:"Yazı boyutu";font-weight:700;}
   Choice {options:["Küçük","Normal","Büyük","Dev"];value:root.scale-step;pick(i)=>{root.scale-step=i;Theme.scale=[0.9,1.0,1.15,1.3][i];root.look-changed();}}
+  Rectangle {height:1px;background:Theme.line;}
+  Ink {text:"Gizlilik";font-weight:700;}
+  Switch {label:"Yazdığımı ve okuduğumu bildir";on:root.telling;clicked=>{root.telling=!root.telling;root.look-changed();}}
+  Hint {text:"Kapalıyken kimse yazdığını ve mesajını okuduğunu görmez. Mesajın sana ulaştığı yine bildirilir.";wrap:word-wrap;}
   Rectangle {height:1px;background:Theme.line;}
   Ink {text:"Uygulama";font-weight:700;}
   Action {subtle:true;label:root.release-text;clicked=>{root.upgrade();}}
@@ -611,7 +686,7 @@ export component Turna inherits Window {
   Image {source:root.viewed;image-fit:contain;width:100%;height:100%;}
   TouchArea {clicked=>{root.viewing=false;}}
   Action {x:14px;y:14px;width:self.min-width;height:46px;label:"Kapat";clicked=>{root.viewing=false;}}
-  Action {x:parent.width - self.width - 14px;y:14px;width:self.min-width;height:46px;label:"Sil…";clicked=>{root.viewing=false;root.marked=root.viewed-id;}}
+  Action {x:parent.width - self.width - 14px;y:14px;width:self.min-width;height:46px;label:"Seçenekler";clicked=>{root.viewing=false;root.marked=root.viewed-id;}}
  }
 }
 }

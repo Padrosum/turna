@@ -91,6 +91,9 @@ pub fn restricted(app: &Context) -> bool {
 pub fn pick(app: &Context) {
     log(call(app, "pick", "()V", &[]));
 }
+pub fn reset_keyboard(app: &Context) {
+    log(call(app, "resetKeyboard", "()V", &[]));
+}
 pub fn pick_file(app: &Context) {
     log(call(app, "pickFile", "()V", &[]));
 }

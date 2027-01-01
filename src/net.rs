@@ -6,6 +6,8 @@ use crate::{
 use futures::{SinkExt, StreamExt};
 use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
+mod about;
+use about::{About, Act, Change};
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
@@ -57,7 +59,7 @@ const FALLBACK: &str =
 const HINTS: &str = "urn:xmpp:hints";
 const INVITE: &str = "jabber:x:conference";
 /// Arşivden tek seferde istenen mesaj.
-const PAGE: usize = 50;
+const PAGE: usize = 100;
 const SITE: &str = "https://github.com/Padrosum/turna";
 /// Bağlantı yokken kaçan mesajları isteyen arşiv sorgusu.
 const MISSED: &str = "missed";
@@ -68,6 +70,13 @@ pub type Sound = std::sync::Arc<Vec<u8>>;
 
 pub enum Cmd {
     Text(BareJid, String),
+    /// Yanıt ve düzenleme: sohbet, metin, hedefin sıra numarası.
+    Reply(BareJid, String, i32),
+    Edit(BareJid, String, i32),
+    /// Tepkiyi ver, aynısıysa geri al.
+    React(String, i32, String),
+    /// Yazmaya başladık veya durduk.
+    Typing(BareJid, bool),
     Photo(BareJid, Vec<u8>),
     Voice(BareJid, Sound),
     /// Olduğu gibi gönderilecek dosya ve adı.
@@ -77,8 +86,8 @@ pub enum Cmd {
     Join(String),
     Leave(BareJid),
     Invite(BareJid, BareJid),
-    /// Sohbet bu cihazda okundu, diğerlerine bildir.
-    Read(String),
+    /// Sohbet bu cihazda okundu, diğerlerine ve istenirse karşı tarafa bildir.
+    Read(String, bool),
     /// Sohbetin daha eski mesajlarını getir.
     Older(String),
     /// Mesajı sil: sohbet, sıra numarası, herkesten mi.
@@ -102,6 +111,7 @@ pub struct Print {
     pub trust: Option<Trust>,
     pub trusted: bool,
 }
+#[derive(Default)]
 pub struct Line {
     /// Silme isteğinde mesajı gösteren sıra numarası.
     pub uid: i32,
@@ -117,6 +127,14 @@ pub struct Line {
     /// Sıralama ve okunma için milisaniye.
     pub at: i64,
     pub time: String,
+    /// Yanıtlanan mesajın yazanı ve metni.
+    pub quote: Option<(String, String)>,
+    pub edited: bool,
+    /// Kişi sohbetinde 1 iletildi, 2 okundu.
+    pub tick: u8,
+    pub reactions: Vec<(String, usize)>,
+    /// Kendi tepkimiz.
+    pub mine: String,
 }
 pub enum Update {
     Online,
@@ -146,6 +164,13 @@ pub enum Update {
     Keys(String, String, Vec<Print>),
     /// Mesaj silindi. `true` ise yerinde bir not kalır.
     Erased(String, i32, bool),
+    /// Sohbet, sıra numarası, yeni metin ve bağlantısı.
+    Edited(String, i32, String, String),
+    /// Mesajın bütün tepkileri ve bizimki.
+    Reacted(String, i32, Vec<(String, usize)>, String),
+    Ticked(String, i32, u8),
+    /// Sohbet, gruptaki adı ve yazıyor mu.
+    Typing(String, String, bool),
     /// Gönderilemeyen metin taslağa geri döner.
     Unsent(String, String),
     /// Hata olmayan kısa bilgi.
@@ -409,6 +434,7 @@ struct Out {
     file: Option<File>,
     /// Yüklenmiş dosyanın bağlantısı, dosya şifreliyse `true`.
     link: Option<bool>,
+    about: Option<About>,
 }
 enum Plan {
     Plain,
@@ -490,20 +516,31 @@ struct Room {
     setup: Option<Setup>,
 }
 /// Aynı mesaj canlı, diğer cihazdan ve arşivden gelebilir. Bir kez gösterilir.
+#[derive(Default)]
 struct Seen {
     uid: i32,
     gone: bool,
     own: bool,
     sender: String,
     who: Option<String>,
-    /// Mesajın kendi kimliği ve saklanan şifreli metninin anahtarı.
+    /// Mesajın kendi kimliği, saklanan şifreli metninin ve düzenlemelerinin anahtarları.
     stanza: String,
-    secret: String,
+    secrets: Vec<String>,
+    secure: bool,
     archive: String,
     id: String,
     text: String,
     at: i64,
     old: bool,
+    /// Ekranda görünen son metin.
+    now: String,
+    /// Son düzenlemenin zamanı.
+    edited: i64,
+    /// Kimden (biz mi, adı), ne zaman, hangi tepkiler.
+    reactions: Vec<((bool, String), i64, Vec<String>)>,
+    tick: u8,
+    /// Gönderen okundu bilgisi istedi.
+    markable: bool,
 }
 /// Göndereninin sildiği mesaj.
 struct Gone {
@@ -543,6 +580,10 @@ struct Arrival {
     old: bool,
     /// Kullanıcıya yeni, bildirilir.
     fresh: bool,
+    /// Düzenlediği mesaj.
+    replace: Option<String>,
+    reply: Option<about::Link>,
+    markable: bool,
 }
 /// Arşivden gelen mesajın kimliği, zamanı ve yeni olup olmadığı.
 struct Stored {
@@ -591,6 +632,12 @@ struct Session {
     uid: i32,
     /// Hedefi henüz gelmemiş silme istekleri.
     gone: HashMap<String, Vec<Gone>>,
+    /// Hedefi henüz gelmemiş düzenleme, tepki ve okundu bilgileri.
+    later: HashMap<String, Vec<Change>>,
+    /// Karşı tarafın okuduğu son mesajımızın zamanı.
+    read_to: HashMap<String, i64>,
+    /// Okuduğumuzu son bildirdiğimiz mesaj.
+    told_read: HashMap<String, String>,
     /// Anahtarları ekranda açık olan sohbet.
     panel: String,
     /// Cihaz listemizi bu kadar kez düzelttik.
@@ -663,6 +710,9 @@ async fn run(
         ready: false,
         uid: 0,
         gone: HashMap::new(),
+        later: HashMap::new(),
+        read_to: HashMap::new(),
+        told_read: HashMap::new(),
         panel: String::new(),
         listed: 0,
     };
@@ -884,6 +934,7 @@ impl Session {
             text: String::new(),
             file: Some(file),
             link: None,
+            about: None,
         });
         self.pump().await;
     }
@@ -895,9 +946,14 @@ impl Session {
                     text,
                     file: None,
                     link: None,
+                    about: None,
                 });
                 self.pump().await;
             }
+            Cmd::Reply(to, text, uid) => self.about(to, text, uid, false).await,
+            Cmd::Edit(to, text, uid) => self.about(to, text, uid, true).await,
+            Cmd::React(chat, uid, emoji) => self.react(chat, uid, emoji).await,
+            Cmd::Typing(to, on) => self.typing(to, on).await,
             Cmd::Photo(to, data) => self.file(to, File::Photo(data)).await,
             Cmd::Voice(to, data) => self.file(to, File::Voice(data)).await,
             Cmd::File(to, name, data) => self.file(to, File::Any(name, data)).await,
@@ -990,7 +1046,10 @@ impl Session {
             }
             Cmd::Erase(chat, uid, everyone) => self.erase(chat, uid, everyone).await,
             Cmd::Invite(room, who) => self.invite(&room, &who).await,
-            Cmd::Read(chat) => {
+            Cmd::Read(chat, tell) => {
+                if tell {
+                    self.tell_read(&chat).await;
+                }
                 self.late.remove(&chat);
                 let last = self.seen.get(&chat).and_then(|seen| {
                     seen.iter()
@@ -1274,9 +1333,20 @@ impl Session {
         let id = random();
         msg.id = Some(Id(id.clone()));
         let secure = devices.is_some();
+        let (body, extra) = match out.about.as_ref().map(|a| a.wrap(&out.text, secure)) {
+            None => (out.text.clone(), vec![]),
+            Some(Some(wrapped)) => wrapped,
+            Some(None) => {
+                self.unsent(
+                    out,
+                    "Bu mesaj şifreliydi. Şifreleme kapalıyken düzenlenemez.",
+                );
+                return;
+            }
+        };
         let mut secret = String::new();
         if let (Some(devices), Some(vault)) = (devices, &mut self.vault) {
-            match vault.encrypt(Some(&out.text), &devices) {
+            match vault.encrypt(Some(&body), &devices) {
                 Ok((sealed, count)) if group || count > 0 => {
                     secret = omemo::message_id(&sealed);
                     seal(&mut msg, sealed);
@@ -1290,7 +1360,7 @@ impl Session {
                 }
             }
         } else {
-            msg.bodies.insert(Lang::default(), out.text.clone());
+            msg.bodies.insert(Lang::default(), body.clone());
             if out.link.is_some() {
                 let oob = Oob {
                     url: out.text.clone(),
@@ -1298,6 +1368,16 @@ impl Session {
                 };
                 msg.payloads.push(oob.into());
             }
+        }
+        let (replace, mut reply) = out.about.as_ref().map(About::target).unwrap_or_default();
+        msg.payloads.extend(extra);
+        if let Some((_, range)) = &mut reply {
+            *range = about::replies(&msg).and_then(|r| r.1);
+        }
+        msg.payloads.push(Element::bare("active", ns::CHATSTATES));
+        if !group && replace.is_none() {
+            msg.payloads.push(Element::bare("request", ns::RECEIPTS));
+            msg.payloads.push(Element::bare("markable", about::MARKERS));
         }
         if !self.send(msg).await {
             // Kitaplık kuyruğu korur ve bağlantı gelince yollar.
@@ -1310,7 +1390,7 @@ impl Session {
                 who: Some(self.me.to_string()),
                 secret,
                 sender: String::new(),
-                text: out.text,
+                text: body,
                 file: out.link.is_some(),
                 own: true,
                 secure,
@@ -1319,6 +1399,9 @@ impl Session {
                 at: chrono::Local::now(),
                 old: false,
                 fresh: false,
+                replace,
+                reply,
+                markable: false,
             });
         }
     }
@@ -1500,6 +1583,7 @@ impl Session {
         let show = message.payload.is_some();
         let Some(vault) = &mut self.vault else {
             arrival.text = "Şifreli mesaj. Bu cihazda açılamıyor.".into();
+            (arrival.replace, arrival.reply) = (None, None);
             if show {
                 self.deliver(arrival);
             }
@@ -1553,6 +1637,10 @@ impl Session {
         let opened = text.is_ok();
         let unset = vault.mode(&arrival.chat).is_none();
         arrival.text = text.unwrap_or_else(Into::into);
+        if !opened {
+            // Hata yazısı ne bir mesajın yerine geçer ne de alıntı taşır.
+            (arrival.replace, arrival.reply) = (None, None);
+        }
         if show {
             if opened && unset {
                 let chat = arrival.chat.clone();
@@ -1722,6 +1810,7 @@ impl Session {
                         text: url,
                         file: None,
                         link: Some(secure),
+                        about: None,
                     });
                     self.pump().await;
                 }
@@ -2056,9 +2145,11 @@ impl Session {
         let target = &mut seen[at];
         if !everyone {
             let token = format!("{chat}/{}", target.id);
-            let secret = std::mem::take(&mut target.secret);
+            let secrets = std::mem::take(&mut target.secrets);
+            // Sonradan gelen düzenlemesi de saklanmasın.
+            target.gone = true;
             let saved = self.vault.as_mut().map(|v| {
-                v.forget(&secret)?;
+                secrets.iter().try_for_each(|s| v.forget(s))?;
                 v.hide(token)
             });
             if !matches!(saved, Some(Ok(()))) {
@@ -2129,8 +2220,10 @@ impl Session {
         if std::mem::replace(&mut target.gone, true) {
             return;
         }
-        let (uid, secret) = (target.uid, std::mem::take(&mut target.secret));
-        self.wipe_text(&secret);
+        let (uid, secrets) = (target.uid, std::mem::take(&mut target.secrets));
+        for secret in &secrets {
+            self.wipe_text(secret);
+        }
         if !gone.own {
             // Bildirimde silinen metin kalmasın.
             if let Some(late) = self.late.get_mut(&chat) {
@@ -2147,15 +2240,47 @@ impl Session {
             eprintln!("Turna: silinen metin kasadan çıkarılamadı: {e}");
         }
     }
-    fn deliver(&mut self, a: Arrival) {
+    fn deliver(&mut self, mut a: Arrival) {
         let at = a.at.timestamp_millis();
+        // Silinen şifreli mesajın kasadaki metni boştur.
+        let blank = a.secure && a.text.is_empty();
+        let quote = self.quote(&mut a);
+        let edited = a.replace.is_some();
+        if let Some(id) = a.replace.take() {
+            if blank {
+                return;
+            }
+            self.passed_by(&a, at);
+            let change = Change {
+                own: a.own,
+                sender: a.sender.clone(),
+                who: a.who.clone(),
+                id,
+                group: address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j)),
+                live: !a.old || a.fresh,
+                at,
+                act: Act::Edit {
+                    text: a.text.clone(),
+                    file: a.file,
+                    secure: a.secure,
+                    secret: a.secret.clone(),
+                },
+            };
+            match self.change(&a.chat, change) {
+                None => return,
+                Some(change) if !change.live => return self.defer(&a.chat, change),
+                // Hedefi bilinmeyen yeni düzenleme kaybolmasın, mesaj olarak görünür.
+                Some(_) => {}
+            }
+        }
+        let link = photo::link(&a.text, a.file).unwrap_or_default();
         let key = format!("{}{}/{}", if a.own { "+" } else { "" }, a.sender, a.id);
         let group = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
         let token = format!("{}/{key}", a.chat);
         let hidden = self.vault.as_ref().is_some_and(|v| v.hides(&token));
         let target = if group { &a.archive } else { &a.id };
         let gone = self.gone.get(&a.chat).into_iter().flatten();
-        let gone = (a.secure && a.text.is_empty())
+        let gone = blank
             || gone
                 .clone()
                 .any(|g| g.hits(a.own, &a.sender, &a.who, target));
@@ -2183,21 +2308,23 @@ impl Session {
                 self.uid += 1;
                 seen.push_back(Seen {
                     uid: self.uid,
-                    gone,
+                    gone: gone || hidden,
                     own: a.own,
                     sender: a.sender.clone(),
                     who: a.who.clone(),
                     stanza: a.id.clone(),
-                    secret: if gone {
-                        String::new()
-                    } else {
-                        a.secret.clone()
-                    },
+                    secrets: if gone { vec![] } else { vec![a.secret.clone()] },
+                    secure: a.secure,
                     archive: a.archive.clone(),
                     id: key,
                     text: a.text.clone(),
                     at,
                     old: a.old,
+                    now: about::shown(&a.text, &link),
+                    edited: i64::MIN,
+                    reactions: vec![],
+                    tick: 0,
+                    markable: a.markable,
                 });
                 if seen.len() > 3000 {
                     seen.pop_front();
@@ -2208,29 +2335,17 @@ impl Session {
         if !known && gone {
             self.wipe_text(&a.secret);
         }
-        let mark = self.marks.get(&a.chat);
-        let read = !a.archive.is_empty() && mark == Some(&a.archive);
-        if !a.archive.is_empty() {
-            let room = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
-            let archive = if room { a.chat.clone() } else { String::new() };
-            let newest = self.newest.entry(archive).or_default();
-            if at >= newest.0 {
-                *newest = (at, a.archive.clone());
-            }
-        }
+        let mark = self.marks.get(&a.chat).cloned();
+        let read = !a.archive.is_empty() && mark.as_ref() == Some(&a.archive);
+        self.passed_by(&a, at);
         if !known && !hidden {
-            let link = photo::link(&a.text, a.file).unwrap_or_default();
             if a.fresh && !a.own && !read && !gone {
-                let text = if link.is_empty() {
-                    &a.text
-                } else {
-                    photo::label(&link)
-                };
+                let text = about::shown(&a.text, &link);
                 let group = !a.sender.is_empty();
                 let text = if group {
                     format!("{}: {text}", a.sender)
                 } else {
-                    text.to_owned()
+                    text
                 };
                 if a.old {
                     if self.late.is_empty() {
@@ -2258,7 +2373,13 @@ impl Session {
                 secure: a.secure,
                 at,
                 time: clock(a.at),
+                quote: quote.filter(|_| !gone),
+                edited,
+                ..Default::default()
             }));
+        }
+        if !known {
+            self.settle(&a.chat);
         }
         if read || a.own {
             // Kendi yanıtımızdan öncekiler de okunmuştur.
@@ -2266,6 +2387,17 @@ impl Session {
         }
         if read {
             self.emit.emit(Update::Read(a.chat, at));
+        }
+    }
+    /// Kopmadan sonra kaçanlar bu kayıttan sonra aranır.
+    fn passed_by(&mut self, a: &Arrival, at: i64) {
+        if !a.archive.is_empty() {
+            let room = address(&a.chat).is_some_and(|j| self.rooms.contains_key(&j));
+            let archive = if room { a.chat.clone() } else { String::new() };
+            let newest = self.newest.entry(archive).or_default();
+            if at >= newest.0 {
+                *newest = (at, a.archive.clone());
+            }
         }
     }
     fn name(&mut self, room: &BareJid, name: Option<String>) {
@@ -2589,6 +2721,9 @@ impl Session {
             .filter(|_| !own)
             .map(|r| r.as_str().to_owned());
         if msg.type_ == MessageType::Error {
+            if msg.id.is_some_and(|id| id.0.starts_with(about::SIDE)) {
+                return;
+            }
             self.emit.failed(format!("{id} adresine iletilemedi."));
             return;
         }
@@ -2656,11 +2791,38 @@ impl Session {
             };
             return self.retracted(id, gone);
         }
+        let live = stored.as_ref().map_or(fresh, |s| s.fresh);
+        let when = stored.as_ref().and_then(|s| s.at).or(delay);
+        let when = when.unwrap_or_else(chrono::Local::now).timestamp_millis();
+        let by = Gone {
+            own,
+            sender: sender.clone(),
+            who: real.clone(),
+            id: String::new(),
+            group,
+        };
+        if self.noted(&msg, &id, &by, live, when) && body.is_none() {
+            return;
+        }
+        if stored.is_none() && delay.is_none() && !own {
+            let on = about::asks(&msg, "composing", ns::CHATSTATES);
+            self.emit
+                .emit(Update::Typing(id.clone(), sender.clone(), on));
+        }
         let text = match body {
             Some(text) => text.clone(),
             None if sealed.is_some() => String::new(),
             None => return,
         };
+        let person = !group && sender.is_empty();
+        if let Some(Id(receipt)) = &msg.id
+            && person
+            && !own
+            && live
+            && about::asks(&msg, "request", ns::RECEIPTS)
+        {
+            self.received(bare.clone(), receipt).await;
+        }
         let oob = msg
             .payloads
             .iter()
@@ -2697,6 +2859,9 @@ impl Session {
             own,
             secure: false,
             archive,
+            replace: about::replaces(&msg),
+            reply: about::replies(&msg),
+            markable: person && about::asks(&msg, "markable", about::MARKERS),
             id: msg.id.map_or_else(|| at.timestamp().to_string(), |id| id.0),
             at,
             old,
@@ -2799,6 +2964,12 @@ fn features() -> DiscoInfoResult {
             notify(ns::BOOKMARKS2),
             notify(DEVICES),
             RETRACT.into(),
+            about::REPLY.into(),
+            about::MARKERS.into(),
+            ns::MESSAGE_CORRECT.into(),
+            ns::REACTIONS.into(),
+            ns::RECEIPTS.into(),
+            ns::CHATSTATES.into(),
         ]
         .into(),
         extensions: vec![],

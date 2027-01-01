@@ -405,7 +405,7 @@ fn devices_stay_in_sync() {
         Update::Line(l) if l.text == "Gördüm 👍🏼" && l.unread => Some(l.at),
         _ => None,
     });
-    desktop.send(Cmd::Read("can@localhost".into()));
+    desktop.send(Cmd::Read("can@localhost".into(), false));
     phone.wait("okundu", |u| {
         matches!(u, Update::Read(c, t) if c == "can@localhost" && *t == at).then_some(())
     });
@@ -459,7 +459,7 @@ fn devices_stay_in_sync() {
     });
 
     // Yeni cihaz geçmişi ve okunma durumunu sunucudan alır.
-    desktop.send(Cmd::Read("can@localhost".into()));
+    desktop.send(Cmd::Read("can@localhost".into(), false));
     std::thread::sleep(Duration::from_secs(1));
     let fresh = login("defne", "test-only");
     let mut lines = vec![];
@@ -701,6 +701,213 @@ fn sends_files() {
         _ => None,
     });
     assert_eq!(link, "");
+}
+impl User {
+    fn edited(&self, uid: i32, text: &str) {
+        self.wait(text, |u| {
+            matches!(u, Update::Edited(_, i, t, _) if *i == uid && t == text).then_some(())
+        })
+    }
+    fn reacted(&self, uid: i32, want: &[(&str, usize)], mine: &str) {
+        self.wait("tepki", |u| match u {
+            Update::Reacted(_, i, all, m) if *i == uid => {
+                let all = all.iter().map(|(e, n)| (e.as_str(), *n));
+                (all.eq(want.iter().copied()) && m == mine).then_some(())
+            }
+            _ => None,
+        })
+    }
+    fn ticked(&self, uid: i32, tick: u8) {
+        self.wait("durum", |u| {
+            matches!(u, Update::Ticked(_, i, t) if *i == uid && *t == tick).then_some(())
+        })
+    }
+    fn typing(&self, who: &str, on: bool) {
+        self.wait("yazıyor", |u| {
+            matches!(u, Update::Typing(_, s, o) if s == who && *o == on).then_some(())
+        })
+    }
+    /// Yanıtın sıra numarası. Metinde alıntı kalmamalı.
+    fn quoted(&self, text: &str, who: &str, quote: &str) -> i32 {
+        self.wait(text, |u| match u {
+            Update::Line(l) if l.text == text => {
+                let (name, said) = l.quote.as_ref().expect("alıntı yok");
+                assert_eq!((name.as_str(), said.as_str()), (who, quote));
+                Some(l.uid)
+            }
+            _ => None,
+        })
+    }
+}
+/// Yanıt, düzenleme, tepki, yazıyor, iletildi ve okundu: iki taraf, kendi diğer
+/// cihazı, grup ve yeniden açılış.
+#[test]
+fn answers_and_marks() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let efe = secure("efe", &at("efe"));
+    std::thread::sleep(Duration::from_secs(1));
+    let ada = secure("ada", &at("ada"));
+    let desk = secure("ada", &at("masa"));
+    std::thread::sleep(Duration::from_secs(1));
+    let (to_efe, to_ada) = ("efe@localhost".to_owned(), "ada@localhost".to_owned());
+
+    // Hiç yazışılmamış kişiye ne yazıldığı ne de alındığı bildirilir.
+    efe.send(Cmd::Typing(j("ada"), true));
+    ada.send(Cmd::Text(j("efe"), "buluşalım mı".into()));
+    let (first, theirs) = (ada.uid("buluşalım mı"), efe.uid("buluşalım mı"));
+    desk.uid("buluşalım mı");
+    efe.send(Cmd::Reply(j("ada"), "olur\nsaat kaçta".into(), theirs));
+    efe.quoted("olur\nsaat kaçta", "ada", "buluşalım mı");
+    for early in ada.events.try_iter() {
+        assert!(!matches!(
+            early,
+            Update::Ticked(..) | Update::Typing(_, _, true)
+        ));
+    }
+    let answer = ada.quoted("olur\nsaat kaçta", "Sen", "buluşalım mı");
+    desk.quoted("olur\nsaat kaçta", "Sen", "buluşalım mı");
+    ada.ticked_not(first);
+
+    ada.send(Cmd::Typing(j("efe"), true));
+    efe.typing("", true);
+    ada.send(Cmd::Typing(j("efe"), false));
+    efe.typing("", false);
+
+    ada.send(Cmd::Text(j("efe"), "altıda".into()));
+    let (time, seen) = (ada.uid("altıda"), efe.uid("altıda"));
+    let other = desk.uid("altıda");
+    ada.ticked(time, 1);
+    efe.send(Cmd::Read(to_ada.clone(), false));
+    ada.send(Cmd::Edit(j("efe"), "yedide".into(), time));
+    ada.edited(time, "yedide");
+    efe.edited(seen, "yedide");
+    desk.edited(other, "yedide");
+    efe.send(Cmd::React(to_ada.clone(), seen, "👍".into()));
+    efe.reacted(seen, &[("👍", 1)], "👍");
+    // Okundu bilgisi kapalıyken gönderilmez.
+    ada.wait("tepki", |u| match u {
+        Update::Ticked(_, _, 2) => panic!("okundu bilgisi sızdı"),
+        Update::Reacted(_, i, all, mine) => {
+            assert_eq!((*i, all.len(), mine.as_str()), (time, 1, ""));
+            Some(())
+        }
+        _ => None,
+    });
+    ada.send(Cmd::React(to_efe.clone(), time, "👍".into()));
+    efe.reacted(seen, &[("👍", 2)], "👍");
+    efe.send(Cmd::React(to_ada.clone(), seen, "👍".into()));
+    ada.reacted(time, &[("👍", 1)], "👍");
+    efe.send(Cmd::Read(to_ada.clone(), true));
+    ada.ticked(first, 2);
+    ada.ticked(time, 2);
+
+    // Başkasının mesajı düzenlenemez, şifreli mesaj şifresiz düzenlenemez.
+    efe.send(Cmd::Edit(j("ada"), "sahte".into(), seen));
+    efe.failed("düzenlenemiyor");
+    ada.send(Cmd::Secure(to_efe.clone(), false));
+    ada.send(Cmd::Edit(j("efe"), "açık".into(), time));
+    ada.wait("taslak", |u| {
+        matches!(u, Update::Unsent(_, t) if t == "açık").then_some(())
+    });
+    ada.send(Cmd::Secure(to_efe.clone(), true));
+
+    // Silinen mesajın düzenlenmiş metni de kalmaz.
+    ada.send(Cmd::Text(j("efe"), "pişman bir".into()));
+    let (regret, theirs) = (ada.uid("pişman bir"), efe.uid("pişman bir"));
+    ada.send(Cmd::Edit(j("efe"), "pişman iki".into(), regret));
+    efe.edited(theirs, "pişman iki");
+    ada.send(Cmd::Erase(to_efe.clone(), regret, true));
+    efe.erased(theirs, true);
+
+    // Grup.
+    ada.send(Cmd::Create("Yanıtlar".into(), vec![j("efe")], false));
+    let room = efe.wait("davet", |u| match u {
+        Update::Invited(room, _) => Some(room.clone()),
+        _ => None,
+    });
+    let hall = address(&room).unwrap();
+    efe.send(Cmd::Join(room.clone()));
+    efe.joined(&room);
+    ada.send(Cmd::Typing(hall.clone(), true));
+    efe.typing("ada", true);
+    ada.send(Cmd::Text(hall.clone(), "gruba soru".into()));
+    let (mine, theirs) = (ada.uid("gruba soru"), efe.uid("gruba soru"));
+    efe.send(Cmd::Reply(hall.clone(), "gruptan yanıt".into(), theirs));
+    ada.quoted("gruptan yanıt", "Sen", "gruba soru");
+    efe.quoted("gruptan yanıt", "ada", "gruba soru");
+    ada.send(Cmd::Edit(hall, "gruba düzgün soru".into(), mine));
+    ada.edited(mine, "gruba düzgün soru");
+    efe.edited(theirs, "gruba düzgün soru");
+    efe.send(Cmd::React(room.clone(), theirs, "❤️".into()));
+    ada.reacted(mine, &[("❤️", 1)], "");
+    efe.reacted(theirs, &[("❤️", 1)], "❤️");
+
+    // Yeniden açılışta hepsi arşivden aynı hâle gelir.
+    drop((efe, ada, desk));
+    std::thread::sleep(Duration::from_secs(2));
+    for name in ["ada", "efe"] {
+        let user = start(
+            name,
+            "test-only",
+            std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
+            Some((at(name), [7; 32])),
+        );
+        let mut lines = HashMap::<i32, Line>::new();
+        user.wait("geçmiş ve grup", |u| {
+            match u {
+                Update::Line(l) => {
+                    let copy = Line {
+                        text: l.text.clone(),
+                        quote: l.quote.clone(),
+                        gone: l.gone,
+                        own: l.own,
+                        ..Default::default()
+                    };
+                    assert!(lines.insert(l.uid, copy).is_none());
+                }
+                Update::Edited(_, uid, text, _) => lines.get_mut(uid).unwrap().text = text.clone(),
+                Update::Reacted(_, uid, all, _) => {
+                    lines.get_mut(uid).unwrap().reactions = all.clone()
+                }
+                Update::Ticked(_, uid, tick) => lines.get_mut(uid).unwrap().tick = *tick,
+                Update::Erased(_, uid, true) => lines.get_mut(uid).unwrap().gone = true,
+                _ => {}
+            }
+            let find = |text: &str| lines.values().find(|l| l.text == text && !l.gone);
+            let has = |text: &str, emoji: &str| {
+                find(text).is_some_and(|l| l.reactions == [(emoji.to_owned(), 1)])
+            };
+            let quotes = lines.values().filter(|l| l.quote.is_some()).count();
+            let done = has("yedide", "👍")
+                && has("gruba düzgün soru", "❤️")
+                && quotes == 2
+                && lines.values().filter(|l| l.gone).count() == 1
+                && (name == "efe" || find("yedide").unwrap().tick == 2);
+            done.then_some(())
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let extra = user.events.try_iter();
+        assert_eq!(extra.filter(|u| matches!(u, Update::Line(_))).count(), 0);
+        assert_eq!(lines.len(), 6);
+        for line in lines.values().filter(|l| !l.gone) {
+            assert!(!line.text.contains("pişman") && !line.text.contains('>'));
+            assert!(!["altıda", "gruba soru"].contains(&line.text.as_str()));
+        }
+    }
+    assert!(answer > first);
+}
+impl User {
+    /// Şimdiye kadar hiç durum bildirilmedi.
+    fn ticked_not(&self, uid: i32) {
+        let early = self.events.try_iter();
+        assert!(
+            !early
+                .into_iter()
+                .any(|u| matches!(u, Update::Ticked(_, i, _) if i == uid))
+        );
+    }
 }
 /// Gerçek sunuculara bağlanır ve yalnız kayıt formunu ister, hesap açmaz.
 #[test]
