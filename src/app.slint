@@ -274,6 +274,17 @@ component Copied inherits VerticalLayout {
  }
  Action {label:root.done ? "Kopyalandı" : "Kopyala";clicked=>{body.select-all();body.copy();body.clear-selection();root.done=true;}}
 }
+/// Metni panoya koyar, kopyalandığını kısa süre gösterip `done` der.
+component CopyAction inherits Rectangle {
+ in property <string> text;
+ callback done;
+ width:go.min-width;
+ height:go.min-height;
+ property <bool> copied;
+ body:=TextInput {text:root.text;read-only:true;single-line:false;width:0px;height:0px;opacity:0;accessible-role:none;}
+ go:=Action {width:100%;subtle:true;label:root.copied ? "Kopyalandı" : "Kopyala";clicked=>{if !root.copied {body.select-all();body.copy();body.clear-selection();root.copied=true;}}}
+ Timer {interval:900ms;running:root.copied;triggered=>{root.copied=false;root.done();}}
+}
 /// Tam ekran ayar sayfası.
 component Sheet inherits Rectangle {
  in property <string> title;
@@ -716,9 +727,10 @@ export component Turna inherits Window {
       changed seek=>{if self.seek==m.uid && m.uid>0 {chat.content-y=min(0px,max(chat.height - chat.content-height,60px - self.y));}}
       property <bool> marked:m.uid>0 && root.marked==m.uid;
       property <bool> full:!m.gone && root.joined;
-      height:bubble.height + (marked ? (full ? 146px : 50px) : 0px);
+      property <bool> plain:!m.gone && m.link=="" && m.body!="";
+      height:bubble.height + (marked ? (full ? 146px : plain ? 98px : 50px) : 0px);
       if marked: VerticalLayout {
-       y:bubble.height + 4px;height:full ? 138px : 46px;
+       y:bubble.height + 4px;height:full ? 138px : plain ? 92px : 46px;
        if full: HorizontalLayout {
         height:46px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
         for emoji in ["👍","❤️","😂","😮","😢","🙏"]: Rectangle {
@@ -728,10 +740,11 @@ export component Turna inherits Window {
          over:=TouchArea {mouse-cursor:pointer;clicked=>{root.marked=0;root.react(m.uid,emoji);}}
         }
        }
-       if full: HorizontalLayout {
+       if full || plain: HorizontalLayout {
         height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
-        Action {subtle:true;label:"Yanıtla";clicked=>{root.marked=0;root.begin-about(m.uid,false);}}
-        if m.editable: Action {subtle:true;label:"Düzenle";clicked=>{root.marked=0;root.begin-about(m.uid,true);}}
+        if full: Action {subtle:true;label:"Yanıtla";clicked=>{root.marked=0;root.begin-about(m.uid,false);}}
+        if full && m.editable: Action {subtle:true;label:"Düzenle";clicked=>{root.marked=0;root.begin-about(m.uid,true);}}
+        if plain: CopyAction {text:m.body;done=>{if root.marked==m.uid {root.marked=0;}}}
        }
        HorizontalLayout {
         height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;

@@ -1991,3 +1991,94 @@ fn preview(w: &Turna, s: &mut State) {
         slint::quit_event_loop().unwrap();
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::{
+        Clipboard, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+
+    /// Ekransız pencere. Panoya yazılanı sistem panosu yerine `1`de tutar.
+    struct Bench(Rc<MinimalSoftwareWindow>, Rc<RefCell<Option<String>>>);
+    impl Platform for Bench {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+        fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+            if matches!(clipboard, Clipboard::DefaultClipboard) {
+                *self.1.borrow_mut() = Some(text.into());
+            }
+        }
+    }
+
+    /// Seçilen mesajın altındaki düğmelerin olduğu alana sırayla dokunur, panoya düşeni verir.
+    fn copied(w: &Turna, pane: &Rc<RefCell<Option<String>>>, width: f32) -> Option<String> {
+        *pane.borrow_mut() = None;
+        for y in (80..360).step_by(20) {
+            for x in (10..width as i32).step_by(40) {
+                w.set_marked(1);
+                w.window().take_snapshot().unwrap();
+                let position = slint::LogicalPosition::new(x as f32, y as f32);
+                let button = PointerEventButton::Left;
+                w.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                w.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+                if pane.borrow().is_some() {
+                    return pane.borrow_mut().take();
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn copies_messages() {
+        let pane = Rc::new(RefCell::new(None));
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Bench(window, pane.clone()))).unwrap();
+        let w = Turna::new().unwrap();
+        w.show().unwrap();
+        w.set_online(true);
+        w.set_active("ada@example.org".into());
+        let text = "Göl kenarında\nbuluşalım mı? 🌅";
+        let entry = Entry {
+            uid: 1,
+            body: text.into(),
+            time: "12:00".into(),
+            ..Default::default()
+        };
+        let show = |e: Entry| w.set_lines(Rc::new(slint::VecModel::from(vec![e])).into());
+        // Telefon ve bilgisayar genişliği.
+        for width in [380., 1100.] {
+            w.window().set_size(slint::LogicalSize::new(width, 740.));
+            for (own, joined) in [(false, true), (true, true), (true, false)] {
+                w.set_joined(joined);
+                show(Entry {
+                    own,
+                    editable: own,
+                    ..entry.clone()
+                });
+                assert_eq!(
+                    copied(&w, &pane, width).as_deref(),
+                    Some(text),
+                    "{width} {own}"
+                );
+            }
+            // Silinen mesajda ve dosyada kopyalanacak metin yok.
+            w.set_joined(true);
+            show(Entry {
+                gone: true,
+                ..entry.clone()
+            });
+            assert_eq!(copied(&w, &pane, width), None);
+            show(Entry {
+                link: "https://example.org/a.pdf".into(),
+                ..entry.clone()
+            });
+            assert_eq!(copied(&w, &pane, width), None);
+        }
+    }
+}

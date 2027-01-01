@@ -34,7 +34,7 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir. Üyeleri görür, yönetici atar, üye çıkarır ve grubun adını değiştirirsin.
 - **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
 - **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
-- **Yanıtla, düzelt, tepki ver.** Mesaja dokun: emojiyle tepki ver, alıntılayarak yanıtla veya kendi mesajını düzenle.
+- **Yanıtla, kopyala, düzelt, tepki ver.** Mesaja dokun: emojiyle tepki ver, alıntılayarak yanıtla, metnini kopyala veya kendi mesajını düzenle.
 - **Okunduğunu gör.** Karşı taraf yazarken “yazıyor…”, mesajların altında “İletildi” ve “Okundu” görünür. İstersen kendi bilgini göndermeyi kapatırsın.
 - **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
 - **Dosya ve video gönder.** Ataşa dokun, 100 MB’a kadar her tür dosyayı seç. Gelen dosya İndirilenler’e kaydedilir ve oradan açılır.
@@ -178,6 +178,7 @@ Ataş düğmesi her tür dosyayı **olduğu gibi** gönderir. Dosya olarak seçt
 
 Mesaja dokununca altında seçenekler çıkar. Açık fotoğrafta **Seçenekler** düğmesini kullan.
 
+- **Kopyala** mesajın metnini panoya koyar. Fotoğraf, dosya ve sesli mesajda çıkmaz.
 - **Yanıtla** mesajı alıntılar. Yanıtı (XEP-0461) desteklemeyen uygulamalar alıntıyı `>` ile başlayan satır olarak görür.
 - **Düzenle** kendi metin mesajlarında vardır, değişen mesajda “düzenlendi” yazar. Düzenlemeyi (XEP-0308) desteklemeyen uygulamalarda yeni metin ayrı bir mesaj olarak görünür. Karşı taraf eski metni görmüş olabilir.
 - **Tepki** için emojilerden birine dokun, aynısına yeniden dokununca geri alınır (XEP-0444). Mesaj başına bir tepkin olur.
