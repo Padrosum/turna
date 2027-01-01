@@ -205,6 +205,10 @@ Sunucunun dosya yüklemeyi (XEP-0363) desteklemesi gerekir. Desteklemiyorsa Turn
 
 </details>
 
+## Lisans
+
+Turna özgür yazılımdır, [GNU GPL 3.0](LICENSE) ile dağıtılır. Kullanabilir, inceleyebilir, değiştirebilir ve paylaşabilirsin. Değiştirdiğin sürümü dağıtırsan kaynak kodunu da aynı lisansla vermelisin. Web sayfasındaki Familjen Grotesk yazı tipi [SIL OFL](site/font/OFL.txt) lisanslıdır.
+
 ---
 
 [Bir sorun bildir](https://github.com/Padrosum/turna/issues) · [Geliştirici notları](docs/GELISTIRME.md) · [Tüm sürümler](https://github.com/Padrosum/turna/releases)
