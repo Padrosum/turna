@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod installer;
 mod net;
+mod omemo;
 mod photo;
 mod session;
 mod shared;
@@ -12,8 +13,8 @@ use net::{Cmd, Line, Update, address};
 use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
-use std::{cell::RefCell, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Tray} from "src/app.slint";}
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Entry, Tray, Spliced, Theme, Guest, Key} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
@@ -22,7 +23,11 @@ const PHOTOS: usize = 16;
 struct Chat {
     id: String,
     name: String,
-    unread: usize,
+    /// Bu ana kadarki mesajlar okundu.
+    read: i64,
+    /// Sunucuda daha eski mesaj var mı. Henüz sorulmadıysa boş.
+    more: Option<bool>,
+    loading: bool,
     lines: Vec<Line>,
     draft: String,
     group: bool,
@@ -30,6 +35,15 @@ struct Chat {
     members: usize,
 }
 impl Chat {
+    fn unread(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|l| l.unread && l.at > self.read)
+            .count()
+    }
+    fn last(&self) -> i64 {
+        self.lines.last().map_or(i64::MIN, |l| l.at)
+    }
     fn title(&self) -> String {
         if self.name.is_empty() {
             self.id.split('@').next().unwrap_or_default().into()
@@ -76,10 +90,9 @@ impl Chat {
                 .into(),
             title: title.into(),
             preview: preview.into(),
-            badge: if self.unread == 0 {
-                SharedString::default()
-            } else {
-                self.unread.to_string().into()
+            badge: match self.unread() {
+                0 => SharedString::default(),
+                n => n.to_string().into(),
             },
             time: self
                 .lines
@@ -87,6 +100,43 @@ impl Chat {
                 .map(|l| l.time.as_str().into())
                 .unwrap_or_default(),
             group: self.group,
+        }
+    }
+}
+/// Görünüm ayarları. Gizli bilgi taşımaz.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Look {
+    /// 0 sistem, 1 aydınlık, 2 karanlık.
+    mode: i32,
+    accent: i32,
+    scale: f32,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            accent: 0,
+            scale: 1.,
+        }
+    }
+}
+impl Look {
+    fn load(platform: &update::Platform) -> Self {
+        let read = || {
+            let file = session::dir(platform)?.join("look.json");
+            serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+        };
+        read().unwrap_or_default()
+    }
+    fn save(&self, platform: &update::Platform) {
+        let write = || -> Option<()> {
+            let dir = session::dir(platform)?;
+            std::fs::create_dir_all(&dir).ok()?;
+            std::fs::write(dir.join("look.json"), serde_json::to_vec(self).ok()?).ok()
+        };
+        if write().is_none() {
+            eprintln!("Turna: görünüm ayarı kaydedilemedi");
         }
     }
 }
@@ -106,6 +156,18 @@ struct State {
     chats: Vec<Chat>,
     photos: Vec<(String, Shot)>,
     photo_for: String,
+    /// Sunucu mesaj geçmişini saklıyor.
+    archive: bool,
+    /// Kişi sohbetlerinin ilk yüklemeden eskisi de var.
+    deeper: bool,
+    /// Ekranda en son gösterilen sohbet ve son mesajı.
+    shown: (String, i64),
+    /// Kayıtlı hesabın adresi ve kasa anahtarı.
+    vault: (String, String),
+    /// Uçtan uca şifrelemesi belirlenmiş sohbetler.
+    secure: HashMap<String, bool>,
+    /// Yeni gruba seçilen kişiler.
+    guests: Vec<String>,
     out: Option<tokio::sync::mpsc::Sender<Cmd>>,
     updates: Option<Receiver<Update>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -115,7 +177,12 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 }
 impl State {
     /// Ağ iş parçacığını başlatır. Arayüz olmadan da çalışır.
-    fn connect(&mut self, login: &session::Login, patient: bool) -> bool {
+    fn connect(
+        &mut self,
+        login: &session::Login,
+        patient: bool,
+        dir: Option<std::path::PathBuf>,
+    ) -> bool {
         let Some(jid) = address(&login.user) else {
             return false;
         };
@@ -141,6 +208,7 @@ impl State {
             login.password.clone(),
             login.server.clone(),
             patient,
+            dir.zip(login.secret()),
             rx,
             tx,
             cancel,
@@ -173,12 +241,17 @@ impl State {
             });
         &mut self.chats[pos]
     }
-    fn entry(&self, m: &Line) -> Entry {
+    fn entry(&self, m: &Line, secure: bool) -> Entry {
         let shot = self.photos.iter().find(|(url, _)| *url == m.link);
         Entry {
             body: m.text.as_str().into(),
+            emoji: only_emoji(&m.text),
             own: m.own,
-            time: m.time.as_str().into(),
+            time: if secure && !m.secure {
+                format!("şifresiz · {}", m.time).into()
+            } else {
+                m.time.as_str().into()
+            },
             sender: if m.own {
                 SharedString::default()
             } else {
@@ -204,10 +277,13 @@ impl State {
             && let Some(c) = self
                 .chats
                 .iter_mut()
-                .find(|c| c.id == active.as_str() && c.unread > 0)
+                .find(|c| c.id == active.as_str() && c.unread() > 0)
         {
-            c.unread = 0;
+            c.read = c.last();
             system::clear(&c.id);
+            if let Some(out) = &self.out {
+                let _ = out.try_send(Cmd::Read(c.id.clone()));
+            }
         }
         w.set_linked(self.linked);
         w.set_people(model(self.chats.iter().map(Chat::peer).collect()));
@@ -216,10 +292,53 @@ impl State {
             w.set_detail(c.detail().into());
             w.set_group(c.group);
             w.set_joined(!c.group || c.joined);
-            w.set_scroll_end(false);
-            w.set_lines(model(c.lines.iter().map(|m| self.entry(m)).collect()));
-            w.set_scroll_end(true);
+            w.set_older(self.more(c));
+            w.set_loading(c.loading);
+            w.set_archive(self.archive);
+            let secure = self.secure.get(&c.id) == Some(&true);
+            w.set_secure(secure);
+            w.set_lines(model(
+                c.lines.iter().map(|m| self.entry(m, secure)).collect(),
+            ));
+            // Eski mesajlar yüklenince yerinde kal, yeni mesajda sona in.
+            let shown = (c.id.clone(), c.last());
+            if shown != self.shown {
+                w.set_bottom(w.get_bottom().wrapping_add(1));
+                self.shown = shown;
+            }
         }
+    }
+    fn more(&self, c: &Chat) -> bool {
+        c.more.unwrap_or(self.archive && (c.group || self.deeper)) && c.lines.len() < 1900
+    }
+    fn older(&mut self, id: &str) {
+        let Some(c) = self.chats.iter().find(|c| c.id == id) else {
+            return;
+        };
+        if c.loading || !self.linked || !self.more(c) {
+            return;
+        }
+        let sent = self
+            .out
+            .as_ref()
+            .is_some_and(|o| o.try_send(Cmd::Older(id.into())).is_ok());
+        self.chat(id).loading = sent;
+    }
+    /// Kişi listesi ve elle eklenen davetliler.
+    fn show_guests(&self, w: &Turna) {
+        let known = self.chats.iter().filter(|c| !c.group);
+        let mut list = known.map(|c| (c.id.clone(), c.title())).collect::<Vec<_>>();
+        for id in &self.guests {
+            if !list.iter().any(|(known, _)| known == id) {
+                list.push((id.clone(), id.clone()));
+            }
+        }
+        let list = list.into_iter().map(|(id, title)| Guest {
+            chosen: self.guests.contains(&id),
+            id: id.into(),
+            title: title.into(),
+        });
+        w.set_guests(model(list.collect()));
     }
     fn select(&mut self, w: &Turna, id: &str) {
         if !w.get_active().is_empty() {
@@ -235,6 +354,8 @@ impl State {
         w.set_info("".into());
         w.set_inviting(false);
         w.set_leaving(false);
+        w.set_picking(false);
+        w.set_page("".into());
         if id.is_empty() {
             w.set_active("".into());
             w.set_draft("".into());
@@ -247,8 +368,14 @@ impl State {
         };
         let key = j.to_string();
         let c = self.chat(&key);
-        c.unread = 0;
+        let empty = c.lines.is_empty();
         w.set_draft(c.draft.as_str().into());
+        if empty {
+            self.older(&key);
+        }
+        if let Some(out) = &self.out {
+            let _ = out.try_send(Cmd::Peek(j));
+        }
         w.set_target("".into());
         w.set_active(key.as_str().into());
         shared::set_chat(&key);
@@ -264,6 +391,7 @@ impl State {
         }
         *self = Self {
             interacted: true,
+            vault: std::mem::take(&mut self.vault),
             ..Self::default()
         };
         shared::set_chat("");
@@ -271,6 +399,7 @@ impl State {
         w.set_busy(false);
         w.set_sending(false);
         w.set_viewing(false);
+        w.set_page("".into());
         w.set_password("".into());
         w.set_account("".into());
         w.set_active("".into());
@@ -294,7 +423,33 @@ impl State {
                 w.set_busy(false);
                 w.set_online(true);
             }
-            Update::Link(linked) => self.linked = linked,
+            Update::Link(linked) => {
+                self.linked = linked;
+                if !linked {
+                    self.chats.iter_mut().for_each(|c| c.loading = false);
+                }
+            }
+            Update::Archive(more) => {
+                self.archive = true;
+                self.deeper = more;
+            }
+            Update::Older(id, more) => {
+                let c = self.chat(&id);
+                c.loading = false;
+                c.more = Some(more);
+            }
+            Update::Read(id, at) => {
+                let c = self.chat(&id);
+                c.read = c.read.max(at);
+            }
+            Update::Left(id) => {
+                if w.get_active() == id.as_str() {
+                    self.select(w, "");
+                    w.set_notice("Bu gruptan başka bir cihazında ayrıldın.".into());
+                    w.set_info(w.get_notice());
+                }
+                self.chats.retain(|c| c.id != id);
+            }
             Update::Contact(id, name) => self.chat(&id).name = name,
             Update::Group(id, name, members) => {
                 let c = self.chat(&id);
@@ -318,21 +473,41 @@ impl State {
                 let c = self.chat(&id);
                 c.group = true;
                 c.joined = false;
-                self.line(
-                    w,
-                    Line {
-                        chat: id,
-                        sender: String::new(),
-                        text: format!("{by} seni bu gruba davet etti."),
-                        link: String::new(),
-                        own: false,
-                        time: chrono::Local::now().format("%H:%M").to_string(),
-                    },
-                );
+                self.line(Line {
+                    chat: id,
+                    sender: String::new(),
+                    text: format!("{by} seni bu gruba davet etti."),
+                    link: String::new(),
+                    own: false,
+                    unread: true,
+                    // Davet sunucu bilgisidir, şifresiz mesaj gibi işaretlenmez.
+                    secure: true,
+                    at: chrono::Local::now().timestamp_millis(),
+                    time: net::clock(chrono::Local::now()),
+                });
             }
-            Update::Line(line) => self.line(w, line),
+            Update::Line(line) => self.line(line),
             Update::Photo(url, pixels) => {
                 self.shot(url, pixels.map_or(Shot::Failed, Shot::Ready));
+            }
+            Update::Secure(id, on) => {
+                self.secure.insert(id, on);
+            }
+            Update::Keys(id, mine, prints) => {
+                if w.get_active() == id.as_str() {
+                    w.set_own_print(omemo::pretty(&mine).into());
+                    w.set_keys(model(prints.into_iter().map(key).collect()));
+                }
+            }
+            Update::Unsent(id, text) => {
+                if w.get_active() == id.as_str() && w.get_draft().is_empty() {
+                    w.set_draft(text.into());
+                } else {
+                    let c = self.chat(&id);
+                    if c.draft.is_empty() {
+                        c.draft = text;
+                    }
+                }
             }
             Update::Sent => w.set_sending(false),
             Update::Failed(msg) => w.set_info(msg.into()),
@@ -346,21 +521,35 @@ impl State {
             }
         }
     }
-    fn line(&mut self, w: &Turna, line: Line) {
-        let id = line.chat.clone();
-        let c = self.chat(&id);
-        if !line.own && (id != w.get_active().as_str() || !shared::visible()) {
-            c.unread += 1;
+    fn line(&mut self, line: Line) {
+        let c = self.chat(&line.chat);
+        if line.own {
+            // Yanıt yazılan sohbet, hangi cihazdan olursa olsun okunmuştur.
+            c.read = c.read.max(line.at);
         }
-        c.lines.push(line);
-        if c.lines.len() > 500 {
+        let pos = c.lines.partition_point(|l| l.at <= line.at);
+        c.lines.insert(pos, line);
+        if c.lines.len() > 2000 {
             c.lines.remove(0);
         }
-        let pos = self.chats.iter().position(|c| c.id == id).unwrap();
-        self.chats[..=pos].rotate_right(1);
+        self.chats.sort_by_key(|c| std::cmp::Reverse(c.last()));
     }
 }
 
+fn key(print: net::Print) -> Key {
+    use omemo::Trust::*;
+    Key {
+        who: print.who.into(),
+        text: omemo::pretty(&print.print).into(),
+        id: print.print.into(),
+        state: match (print.trust, print.trusted) {
+            (Some(Verified), _) => 2,
+            (Some(Denied), _) => 0,
+            (None, true) => 1,
+            (None, false) => 3,
+        },
+    }
+}
 /// Android'de arayüz kapanınca bağlantı burada bekler.
 #[cfg(target_os = "android")]
 struct Parked {
@@ -379,11 +568,14 @@ fn resume(context: &system::Context) -> bool {
     if parked.ui || parked.state.is_some() {
         return true;
     }
-    let Ok(Some(login)) = session::load(context) else {
+    let Ok(Some(mut login)) = session::load(context) else {
         return false;
     };
+    if login.ensure_key() && session::save(context, &login).is_err() {
+        login.key.clear();
+    }
     let mut state = State::default();
-    let started = state.connect(&login, true);
+    let started = state.connect(&login, true, session::dir(context));
     if started {
         parked.state = Some(state);
     }
@@ -407,6 +599,8 @@ pub fn run(platform: update::Platform) {
         }
     }
     let w = Turna::new().unwrap();
+    #[cfg(target_os = "linux")]
+    color_emoji();
     #[cfg(target_os = "android")]
     let mut state = {
         let mut parked = PARKED.lock().unwrap();
@@ -424,6 +618,34 @@ pub fn run(platform: update::Platform) {
         w.set_account(state.account.as_str().into());
         state.refresh(&w);
     }
+    let look = Look::load(&platform);
+    w.set_scale_step(if look.scale < 1. {
+        0
+    } else if look.scale < 1.1 {
+        1
+    } else if look.scale < 1.25 {
+        2
+    } else {
+        3
+    });
+    let theme = w.global::<Theme>();
+    theme.set_accent(look.accent);
+    theme.set_scale(look.scale);
+    if look.mode != 0 {
+        theme.invoke_apply(look.mode);
+    }
+    let weak = w.as_weak();
+    let context = platform.clone();
+    w.on_look_changed(move || {
+        let w = weak.unwrap();
+        let theme = w.global::<Theme>();
+        let look = Look {
+            mode: theme.get_mode(),
+            accent: theme.get_accent(),
+            scale: theme.get_scale(),
+        };
+        look.save(&context);
+    });
     let (store, storage_events, worker) = session::worker(platform.clone());
     let shutdown = store.clone();
     let _updates = update::setup(&w, platform.clone());
@@ -434,6 +656,7 @@ pub fn run(platform: update::Platform) {
         move || (weak.unwrap(), s.clone())
     };
     let ui = callback();
+    let context = platform.clone();
     w.on_login(move || {
         let (w, s) = ui();
         let mut s = s.borrow_mut();
@@ -449,17 +672,23 @@ pub fn run(platform: update::Platform) {
             w.set_info("Parolanı gir.".into());
             return;
         }
-        let login = session::Login {
+        let mut login = session::Login {
             user: jid.to_string(),
             server: w.get_host().trim().into(),
             password: w.get_password().to_string(),
+            key: String::new(),
         };
+        if s.vault.0 == login.user {
+            login.key = s.vault.1.clone();
+        }
+        let fresh = login.ensure_key();
+        s.vault = (login.user.clone(), login.key.clone());
         w.set_account(jid.to_string().into());
         w.set_busy(true);
         w.set_info("".into());
         w.set_password("".into());
-        s.connect(&login, false);
-        if !std::mem::take(&mut s.restoring) {
+        s.connect(&login, false, session::dir(&context));
+        if !std::mem::take(&mut s.restoring) || fresh {
             s.pending = Some(login);
         }
     });
@@ -470,11 +699,21 @@ pub fn run(platform: update::Platform) {
     });
     let ui = callback();
     let forget = store.clone();
-    #[cfg(target_os = "android")]
     let context = platform.clone();
     w.on_cancel(move || {
         let (w, s) = ui();
         let logout = w.get_online() || !w.get_busy();
+        if logout {
+            // Açık oturum bu cihazı sunucudaki listeden de kaldırır.
+            let mut s = s.borrow_mut();
+            if let (Some(out), Some(stop)) = (s.out.take(), s.stop.take()) {
+                let _ = out.try_send(Cmd::Forget(stop));
+            }
+            s.vault = Default::default();
+            if let Some(dir) = session::dir(&context) {
+                omemo::wipe(&dir);
+            }
+        }
         s.borrow_mut().clear(&w);
         #[cfg(target_os = "android")]
         system::link(&context, false);
@@ -550,6 +789,90 @@ pub fn run(platform: update::Platform) {
         }
     });
     let ui = callback();
+    w.on_new_group(move || {
+        let (w, s) = ui();
+        let mut s = s.borrow_mut();
+        s.guests.clear();
+        s.show_guests(&w);
+        w.set_group_name("".into());
+        w.set_info("".into());
+        w.set_page("group".into());
+    });
+    let ui = callback();
+    w.on_toggle_guest(move |id| {
+        let (w, s) = ui();
+        let mut s = s.borrow_mut();
+        let Some(jid) = address(&id) else {
+            w.set_info("Kişiyi ad@sunucu.org biçiminde yaz.".into());
+            return;
+        };
+        w.set_info("".into());
+        let id = jid.to_string();
+        if s.guests.contains(&id) {
+            s.guests.retain(|g| *g != id);
+        } else {
+            s.guests.push(id);
+        }
+        s.show_guests(&w);
+    });
+    let ui = callback();
+    w.on_create(move |secure| {
+        let (w, s) = ui();
+        let s = s.borrow();
+        let name = w.get_group_name().trim().to_owned();
+        if name.is_empty() {
+            w.set_info("Gruba bir ad ver.".into());
+        } else if !s.linked {
+            w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+        } else {
+            let guests = s.guests.iter().filter_map(|g| address(g)).collect();
+            if s.send(&w, Cmd::Create(name, guests, secure)) {
+                w.set_page("".into());
+            }
+        }
+    });
+    let ui = callback();
+    w.on_set_secure(move |on| {
+        let (w, s) = ui();
+        let id = w.get_active().to_string();
+        let s = s.borrow();
+        if s.send(&w, Cmd::Secure(id.clone(), on)) {
+            s.send(&w, Cmd::Keys(id));
+        }
+    });
+    let ui = callback();
+    w.on_show_keys(move || {
+        let (w, s) = ui();
+        w.set_keys(Default::default());
+        if s.borrow().send(&w, Cmd::Keys(w.get_active().into())) {
+            w.set_page("keys".into());
+        }
+    });
+    let ui = callback();
+    w.on_trust(move |print, state| {
+        let (w, s) = ui();
+        let trust = match state {
+            0 => Some(omemo::Trust::Denied),
+            2 => Some(omemo::Trust::Verified),
+            _ => None,
+        };
+        s.borrow().send(&w, Cmd::Trust(print.into(), trust));
+    });
+    let ui = callback();
+    w.on_load_older(move || {
+        let (w, s) = ui();
+        let mut s = s.borrow_mut();
+        s.older(&w.get_active());
+        s.refresh(&w);
+    });
+    w.on_splice(|text, at, add| {
+        let at = text.floor_char_boundary(at.max(0) as usize);
+        Spliced {
+            text: format!("{}{add}{}", &text[..at], &text[at..]).into(),
+            at: (at + add.len()) as i32,
+        }
+    });
+    let ui = callback();
     let context = platform.clone();
     w.on_pick(move || {
         let (w, s) = ui();
@@ -577,6 +900,9 @@ pub fn run(platform: update::Platform) {
             use session::Event;
             match event {
                 Event::Loaded(Some(login)) => {
+                    if s.vault.0.is_empty() {
+                        s.vault = (login.user.clone(), login.key.clone());
+                    }
                     w.set_saved(true);
                     if !s.interacted
                         && w.get_user().is_empty()
@@ -658,7 +984,7 @@ pub fn run(platform: update::Platform) {
         let unread = s
             .chats
             .iter()
-            .any(|c| c.unread > 0 && c.id == w.get_active().as_str());
+            .any(|c| c.id == w.get_active().as_str() && c.unread() > 0);
         if dirty || unread {
             s.refresh(&w);
         }
@@ -684,6 +1010,35 @@ pub fn run(platform: update::Platform) {
         }
     }
     result.unwrap();
+}
+/// Yalnız birkaç emojiden oluşan mesaj büyük gösterilir.
+fn only_emoji(text: &str) -> bool {
+    let sign = |c: char| matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{203c}'..='\u{3299}' | '\u{1f000}'..='\u{1faff}' | '\u{e0020}'..='\u{e007f}');
+    let signs = text.chars().filter(|c| !c.is_whitespace());
+    !text.trim().is_empty() && signs.clone().count() <= 24 && signs.clone().all(sign)
+}
+#[test]
+fn emoji_messages() {
+    assert!(only_emoji("❤️ 👨‍👩‍👧 🇹🇷"));
+    assert!(!only_emoji("Selam 👋"));
+    assert!(!only_emoji("123"));
+    assert!(!only_emoji(" "));
+}
+/// DejaVu gibi tek renkli yazı tipleri emojide renkli olanın önüne geçmesin.
+#[cfg(target_os = "linux")]
+fn color_emoji() {
+    use slint::fontique_012::{fontique::GenericFamily, shared_collection};
+    let mut fonts = shared_collection();
+    let emoji = fonts
+        .generic_families(GenericFamily::Emoji)
+        .collect::<Vec<_>>();
+    for kind in [GenericFamily::SystemUi, GenericFamily::SansSerif] {
+        let mut families = fonts.generic_families(kind).collect::<Vec<_>>();
+        if !families.is_empty() {
+            families.splice(1..1, emoji.iter().copied());
+            fonts.set_generic_families(kind, families.into_iter());
+        }
+    }
 }
 #[cfg(target_os = "linux")]
 fn show(w: &Turna) {
@@ -756,14 +1111,19 @@ fn preview(w: &Turna, s: &mut State) {
     let Ok(mode) = std::env::var("TURNA_PREVIEW") else {
         return;
     };
+    let clock = std::cell::Cell::new(chrono::Local::now());
     let line = |chat: &str, sender: &str, text: &str, own: bool| {
+        clock.set(clock.get() + chrono::TimeDelta::milliseconds(1));
         Update::Line(Line {
             chat: chat.into(),
             sender: sender.into(),
             text: text.into(),
             link: photo::link(text).unwrap_or_default(),
             own,
-            time: chrono::Local::now().format("%H:%M").to_string(),
+            unread: !own,
+            secure: !text.starts_with("Göl"),
+            at: clock.get().timestamp_millis(),
+            time: net::clock(clock.get()),
         })
     };
     if mode.contains("chat") || mode.contains("group") {
@@ -781,7 +1141,7 @@ fn preview(w: &Turna, s: &mut State) {
             s.update(w, line(&jid, "", msg, false));
         }
         let ada = "ada@example.org";
-        let mine = "Olur, gün batımından önce orada olurum.";
+        let mine = "Olur, gün batımından önce orada olurum. 🌅";
         s.update(w, line(ada, "", mine, true));
         s.update(
             w,
@@ -792,6 +1152,7 @@ fn preview(w: &Turna, s: &mut State) {
                 false,
             ),
         );
+        s.update(w, line(ada, "", "❤️🦩", true));
         let room = "kus-gozlemi@conference.example.org";
         let photo = "https://example.org/turna.jpg";
         s.update(
@@ -818,7 +1179,49 @@ fn preview(w: &Turna, s: &mut State) {
                 Some(Pixels::clone_from_slice(sky.as_raw(), 1200, 800)),
             ),
         );
+        s.archive = true;
+        s.deeper = true;
         s.select(w, if mode.contains("group") { room } else { ada });
+        w.set_picking(mode.contains("emoji"));
+        w.set_draft(
+            if mode.contains("emoji") {
+                "Görüşürüz 👋🏼❤️"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        s.secure.insert(ada.into(), true);
+        s.secure.insert(room.into(), true);
+        s.refresh(w);
+        let theme = w.global::<Theme>();
+        if mode.contains("dark") {
+            theme.invoke_apply(2);
+        } else {
+            theme.invoke_apply(1);
+        }
+        if let Some((_, accent)) = mode.split_once("accent") {
+            theme.set_accent(accent[..1].parse().unwrap());
+        }
+        for page in ["settings", "newgroup", "keys"] {
+            if mode.contains(page) {
+                w.set_page(page.trim_start_matches("new").into());
+            }
+        }
+        s.guests = vec![ada.into(), "can@example.org".into()];
+        s.show_guests(w);
+        w.set_group_name("Hafta sonu gezisi".into());
+        w.set_own_print(omemo::pretty(&"5f3a91c2".repeat(8)).into());
+        w.set_keys(model(
+            [("Ada Yılmaz", 2), ("Ada Yılmaz", 3), ("Diğer cihazın", 1)]
+                .map(|(who, state)| Key {
+                    who: who.into(),
+                    text: omemo::pretty(&"07be44d1".repeat(8)).into(),
+                    id: "x".into(),
+                    state,
+                })
+                .into(),
+        ));
     }
     w.show().unwrap();
     if mode.contains("mobile") {

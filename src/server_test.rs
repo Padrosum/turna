@@ -8,6 +8,28 @@ struct User {
     _stop: tokio::sync::oneshot::Sender<()>,
 }
 fn login(name: &str, password: &str) -> User {
+    login_at(
+        name,
+        password,
+        std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
+    )
+}
+fn login_at(name: &str, password: &str, server: String) -> User {
+    start(name, password, server, None)
+}
+/// Şifreleme kasası `dir` içinde duran cihaz.
+fn secure(name: &str, dir: &std::path::Path) -> User {
+    let server = std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    let user = start(name, "test-only", server, Some((dir.into(), [7; 32])));
+    user.wait("arşiv", |u| matches!(u, Update::Archive(_)).then_some(()));
+    user
+}
+fn start(
+    name: &str,
+    password: &str,
+    server: String,
+    vault: Option<(std::path::PathBuf, [u8; 32])>,
+) -> User {
     #[allow(deprecated)]
     let _ = tokio_xmpp::rustls::crypto::ring::default_provider().install_default();
     let (out, rx) = mpsc::channel(8);
@@ -16,8 +38,9 @@ fn login(name: &str, password: &str) -> User {
     launch(
         address(&format!("{name}@localhost")).unwrap(),
         password.into(),
-        std::env::var("TURNA_TEST_ENDPOINT").unwrap(),
+        server,
         false,
+        vault,
         rx,
         tx,
         cancel,
@@ -64,6 +87,159 @@ impl User {
             matches!(u, Update::Failed(t) if t.contains(part)).then_some(())
         })
     }
+}
+
+fn docker(args: &[&str]) -> std::process::Output {
+    let container = std::env::var("TURNA_TEST_CONTAINER").unwrap();
+    let mut command = std::process::Command::new("docker");
+    command.args(["exec", &container]).args(args);
+    command.output().unwrap()
+}
+impl User {
+    /// Şifreli gelen veya giden metin.
+    fn sealed(&self, text: &str) -> (String, String, bool) {
+        self.wait(text, |u| match u {
+            Update::Line(l) if l.text == text => {
+                assert!(l.secure, "şifresiz: {text}");
+                Some((l.chat.clone(), l.sender.clone(), l.own))
+            }
+            _ => None,
+        })
+    }
+}
+/// OMEMO: çoklu cihaz, kaçan mesaj, grup, fotoğraf, geri düşmeme ve çıkış.
+#[test]
+fn encrypted_chats() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let phone = secure("efe", &at("telefon"));
+    let desk = secure("efe", &at("masa"));
+    let can = secure("can", &at("can"));
+    std::thread::sleep(Duration::from_secs(1)); // Cihaz listeleri yayımlansın.
+    let ada = secure("ada", &at("ada"));
+
+    ada.send(Cmd::Text(j("efe"), "GIZLI-bir".into()));
+    assert!(ada.sealed("GIZLI-bir").2);
+    for device in [&phone, &desk] {
+        assert_eq!(
+            device.sealed("GIZLI-bir"),
+            ("ada@localhost".into(), "".into(), false)
+        );
+    }
+    phone.send(Cmd::Text(j("ada"), "GIZLI-iki".into()));
+    ada.sealed("GIZLI-iki");
+    assert!(desk.sealed("GIZLI-iki").2);
+
+    // Kapalı cihaz kaçanları sırayla çözer, eskileri kasasından gösterir.
+    drop(desk);
+    std::thread::sleep(Duration::from_secs(2));
+    for n in 0..30 {
+        ada.send(Cmd::Text(j("efe"), format!("GIZLI-{n}")));
+    }
+    phone.sealed("GIZLI-29");
+    let server = std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    let desk = start("efe", "test-only", server, Some((at("masa"), [7; 32])));
+    let mut lines = vec![];
+    desk.wait("kaçanlar", |u| {
+        if let Update::Line(l) = u {
+            assert!(l.secure);
+            lines.push((l.at, l.text.clone()));
+        }
+        (lines.len() == 32).then_some(())
+    });
+    lines.sort_by_key(|l| l.0);
+    let want = ["GIZLI-bir".to_owned(), "GIZLI-iki".into()].into_iter();
+    let want = want.chain((0..30).map(|n| format!("GIZLI-{n}")));
+    assert!(lines.into_iter().map(|l| l.1).eq(want));
+
+    // Yeni grup: ad, davet ve şifreleme birlikte kurulur.
+    std::thread::sleep(Duration::from_secs(1));
+    ada.send(Cmd::Create(
+        "Göl Gezisi".into(),
+        vec![j("efe"), j("can")],
+        true,
+    ));
+    let id = phone.wait("davet", |u| match u {
+        Update::Invited(room, _) => Some(room.clone()),
+        _ => None,
+    });
+    assert!(id.starts_with("göl-gezisi-"), "{id}");
+    let room = address(&id).unwrap();
+    phone.send(Cmd::Join(id.clone()));
+    phone.wait("grup adı", |u| {
+        matches!(u, Update::Group(r, Some(n), _) if *r == id && n == "Göl Gezisi").then_some(())
+    });
+    // can henüz katılmadı, yine de sonradan okuyabilmeli.
+    phone.send(Cmd::Text(room.clone(), "GIZLI-grup".into()));
+    assert_eq!(ada.sealed("GIZLI-grup"), (id.clone(), "efe".into(), false));
+    assert!(phone.sealed("GIZLI-grup").2);
+    can.send(Cmd::Join(id.clone()));
+    assert_eq!(can.sealed("GIZLI-grup").1, "efe");
+
+    // Fotoğraf sunucuda şifreli durur, anahtarı mesajın içindedir.
+    let image = image::RgbImage::from_pixel(64, 32, image::Rgb([200, 30, 90]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    can.send(Cmd::Photo(room.clone(), png.into_inner()));
+    let url = ada.wait("şifreli fotoğraf", |u| match u {
+        Update::Line(l) if !l.link.is_empty() => Some(l.link.clone()),
+        _ => None,
+    });
+    assert!(url.starts_with("aesgcm://"));
+    ada.send(Cmd::Fetch(url));
+    let size = ada.wait("indirme", |u| match u {
+        Update::Photo(_, p) => Some(p.as_ref().map(|p| (p.width(), p.height()))),
+        _ => None,
+    });
+    assert_eq!(size, Some((64, 32)));
+
+    // OMEMO'su olmayana şifresiz gider, istenirse şifresiz gönderilmez.
+    let plain = login("defne", "test-only");
+    plain.online();
+    ada.send(Cmd::Text(j("defne"), "acik-mesaj".into()));
+    plain.line("acik-mesaj");
+    ada.send(Cmd::Secure("defne@localhost".into(), true));
+    ada.send(Cmd::Text(j("defne"), "GIZLI-kalsin".into()));
+    ada.wait("taslağa dönüş", |u| {
+        matches!(u, Update::Unsent(_, t) if t == "GIZLI-kalsin").then_some(())
+    });
+
+    // Çıkış cihazı listeden ve diskten siler. Kalan cihaz okumayı sürdürür.
+    let (guard, ended) = tokio::sync::oneshot::channel::<()>();
+    phone.send(Cmd::Forget(guard));
+    assert!(ended.blocking_recv().is_err());
+    assert_eq!(std::fs::read_dir(at("telefon")).unwrap().count(), 0);
+    ada.send(Cmd::Text(j("efe"), "GIZLI-son".into()));
+    desk.sealed("GIZLI-son");
+    desk.send(Cmd::Keys("ada@localhost".into()));
+    desk.wait("cihazlar", |u| {
+        matches!(u, Update::Keys(_, _, k) if k.len() == 1).then_some(())
+    });
+
+    // Sunucunun diskinde şifresiz mesaj durur, şifreliler durmaz.
+    let find = |text: &str| docker(&["grep", "-rlaF", text, "/var/lib/prosody"]).stdout;
+    assert!(!find("acik-mesaj").is_empty());
+    assert_eq!(String::from_utf8_lossy(&find("GIZLI")), "");
+}
+/// Bağımsız OMEMO uygulamasıyla (slixmpp-omemo) karşılıklı mesaj ve grup.
+#[test]
+fn foreign_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let ada = secure("ada", dir.path());
+    let bot = address("bot@localhost").unwrap();
+    for text in ["merhaba", "ikinci mesaj"] {
+        ada.send(Cmd::Text(bot.clone(), text.into()));
+        assert!(ada.sealed(text).2);
+        ada.sealed(&format!("yankı: {text}"));
+    }
+    ada.send(Cmd::Create("Ortak".into(), vec![bot], true));
+    let id = ada.wait("bot katıldı", |u| match u {
+        Update::Group(id, _, Some(2)) => Some(id.clone()),
+        _ => None,
+    });
+    ada.send(Cmd::Text(address(&id).unwrap(), "gruba selam".into()));
+    assert_eq!(ada.sealed("yankı: gruba selam"), (id, "bot".into(), false));
 }
 
 #[test]
@@ -158,6 +334,152 @@ fn whole_conversation() {
             .try_iter()
             .any(|u| matches!(u, Update::Joined(..)))
     );
+}
+/// Kesilip yeniden açılabilen aktarıcı. Ağ kopmasını taklit eder.
+struct Tunnel {
+    port: u16,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Tunnel {
+    fn new() -> Self {
+        use std::{net::*, sync::atomic::*};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = std::sync::Arc::new(AtomicBool::new(true));
+        let gate = open.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                if !gate.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let server =
+                    TcpStream::connect(std::env::var("TURNA_TEST_ENDPOINT").unwrap()).unwrap();
+                for (mut a, mut b) in [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server.try_clone().unwrap(), client.try_clone().unwrap()),
+                ] {
+                    std::thread::spawn(move || std::io::copy(&mut a, &mut b));
+                }
+                let gate = gate.clone();
+                std::thread::spawn(move || {
+                    while gate.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let _ = client.shutdown(Shutdown::Both);
+                    let _ = server.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        Self { port, open }
+    }
+    fn set(&self, open: bool) {
+        self.open.store(open, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+/// Aynı hesabın iki cihazı: kopyalar, okunma, geçmiş, gruplar ve kaçan mesajlar.
+#[test]
+fn devices_stay_in_sync() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let tunnel = Tunnel::new();
+    let desktop = login("defne", "test-only");
+    let phone = login_at("defne", "test-only", format!("127.0.0.1:{}", tunnel.port));
+    let can = login("can", "test-only");
+    for user in [&desktop, &phone, &can] {
+        user.wait("arşiv", |u| matches!(u, Update::Archive(_)).then_some(()));
+    }
+
+    // Birinden yazılan diğerinde kendi mesajı olarak görünür.
+    desktop.send(Cmd::Text(j("can"), "Masaüstünden 🌅".into()));
+    let copy = phone.line("Masaüstünden 🌅");
+    assert_eq!(copy, ("can@localhost".into(), String::new(), true));
+
+    // Gelen mesaj ikisine de düşer, birinde okununca diğerinde de okunur.
+    can.line("Masaüstünden 🌅");
+    can.send(Cmd::Text(j("defne"), "Gördüm 👍🏼".into()));
+    desktop.line("Gördüm 👍🏼");
+    let at = phone.wait("gelen kopya", |u| match u {
+        Update::Line(l) if l.text == "Gördüm 👍🏼" && l.unread => Some(l.at),
+        _ => None,
+    });
+    desktop.send(Cmd::Read("can@localhost".into()));
+    phone.wait("okundu", |u| {
+        matches!(u, Update::Read(c, t) if c == "can@localhost" && *t == at).then_some(())
+    });
+
+    // Grup diğer cihazda kendiliğinden açılır ve kapanır.
+    std::thread::sleep(Duration::from_secs(1));
+    desktop.send(Cmd::Join("eşit".into()));
+    let id = "eşit@rooms.localhost";
+    desktop.joined(id);
+    phone.joined(id);
+    phone.send(Cmd::Text(address(id).unwrap(), "Telefondan gruba".into()));
+    assert!(desktop.line("Telefondan gruba").2);
+
+    // Ağ yokken kaçan mesajlar sırayla, birer kez ve yeni olarak gelir.
+    tunnel.set(false);
+    std::thread::sleep(Duration::from_secs(4));
+    for n in 0..60 {
+        can.send(Cmd::Text(j("defne"), format!("kaçan {n}")));
+    }
+    desktop.line("kaçan 59");
+    desktop.send(Cmd::Text(address(id).unwrap(), "Grupta kaçan".into()));
+    desktop.line("Grupta kaçan");
+    tunnel.set(true);
+    phone.online();
+    let (mut missed, mut room) = (vec![], 0);
+    phone.wait("kaçanlar", |u| {
+        if let Update::Line(l) = u {
+            if l.text == "Grupta kaçan" {
+                room += 1;
+            } else {
+                assert!(l.unread, "{}", l.text);
+                missed.push((l.at, l.text.clone()));
+            }
+        }
+        (missed.len() >= 60 && room == 1).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let extra = phone.events.try_iter();
+    assert_eq!(extra.filter(|u| matches!(u, Update::Line(_))).count(), 0);
+    missed.sort_by_key(|m| m.0);
+    let texts = missed.into_iter().map(|m| m.1).collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        (0..60).map(|n| format!("kaçan {n}")).collect::<Vec<_>>()
+    );
+
+    // Başka cihazda ayrılınan grup burada da kapanır.
+    desktop.send(Cmd::Leave(address(id).unwrap()));
+    phone.wait("ayrıldı", |u| {
+        matches!(u, Update::Left(r) if r == id).then_some(())
+    });
+
+    // Yeni cihaz geçmişi ve okunma durumunu sunucudan alır.
+    desktop.send(Cmd::Read("can@localhost".into()));
+    std::thread::sleep(Duration::from_secs(1));
+    let fresh = login("defne", "test-only");
+    let mut lines = vec![];
+    let read = fresh.wait("geçmiş", |u| match u {
+        Update::Line(l) => {
+            lines.push((l.at, l.text.clone(), l.own));
+            None
+        }
+        Update::Read(_, at) => Some(*at),
+        _ => None,
+    });
+    assert!(lines.iter().all(|l| l.0 <= read));
+    fresh.wait("tüm geçmiş", |u| {
+        if let Update::Line(l) = u {
+            lines.push((l.at, l.text.clone(), l.own));
+        }
+        (lines.len() == 62).then_some(())
+    });
+    assert!(lines.iter().any(|l| l.1 == "Masaüstünden 🌅" && l.2));
+    fresh.send(Cmd::Older("can@localhost".into()));
+    fresh.wait("eski sayfa", |u| {
+        assert!(!matches!(u, Update::Line(_)), "yinelenen mesaj");
+        matches!(u, Update::Older(..)).then_some(())
+    });
 }
 #[test]
 fn wrong_password_ends() {

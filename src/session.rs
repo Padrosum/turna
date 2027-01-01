@@ -7,6 +7,40 @@ pub struct Login {
     pub user: String,
     pub server: String,
     pub password: String,
+    /// Şifreleme kasasının anahtarı. Yalnız anahtarlıkta durur.
+    #[serde(default)]
+    pub key: String,
+}
+impl Login {
+    pub fn secret(&self) -> Option<[u8; 32]> {
+        crate::omemo::unhex(&self.key).ok()?.try_into().ok()
+    }
+    /// Eski kayıtlarda anahtar yoktur. Yenisi üretildiyse `true` döner.
+    pub fn ensure_key(&mut self) -> bool {
+        let missing = self.secret().is_none();
+        if missing {
+            self.key = crate::omemo::hex(&rand::random::<[u8; 32]>());
+        }
+        missing
+    }
+}
+/// Şifreli kasanın ve görünüm ayarlarının klasörü.
+pub fn dir(platform: &Platform) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "android")]
+    return crate::system::files_dir(platform).ok();
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = platform;
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| Some(std::env::home_dir()?.join(".local/share")))?;
+        Some(base.join(if cfg!(any(test, feature = "tls-test")) {
+            "turna-test"
+        } else {
+            "turna"
+        }))
+    }
 }
 pub fn load(platform: &Platform) -> Result<Option<Login>> {
     storage::read(platform)?
@@ -81,6 +115,7 @@ fn keyring_cycle() {
         user: "test@example.org".into(),
         server: "localhost:5222".into(),
         password: "örnek & <test> \\ \n".into(),
+        key: String::new(),
     };
     save(&(), &login).unwrap();
     let stored = load(&()).unwrap().unwrap();

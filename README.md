@@ -14,19 +14,23 @@
 Turna, mevcut XMPP (Jabber) hesabınla bire bir ve gruplarda yazışabileceğin bir sohbet uygulaması. Sunucunu sen seçersin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
 
 <p align="center">
-  <img src="docs/chat.png" width="66%" alt="Linux’ta solda kişi listesi, sağda Ada ile sohbet">
-  <img src="docs/mobilechat.png" width="31%" alt="Dar ekranda tek bir konuşma ve listeye dönüş düğmesi">
+  <img src="docs/chat.png" width="49%" alt="Aydınlık temada solda sohbet listesi, sağda Ada ile şifreli sohbet">
+  <img src="docs/chat-dark.png" width="49%" alt="Aynı sohbet karanlık temada">
 </p>
 
-*Örnek konuşmalarla masaüstü ve dar ekran önizlemeleri.*
+*Örnek konuşmalarla aydınlık ve karanlık tema.*
 
 ## Sohbet ederken
 
 - **Taslaklarını kaybetmeden sohbet değiştir.** Birine cevap yazarken başka bir konuşmaya geçersen dönünce yazdığını bulursun.
 - **Yeni mesajları listeden takip et.** Son mesajı, saatini ve okunmamış mesaj sayısını bir arada gör.
+- **Uçtan uca şifreli yazış.** Karşı tarafın uygulaması OMEMO destekliyorsa mesajların ve fotoğrafların yalnız ikinizin cihazlarında açılır.
 - **Grup kur, arkadaşlarını davet et.** Yeni gruplar listelenmez ve yalnızca davetle girilir. Katıldığın gruplar hesabında saklanır, yeniden giriş yapınca geri gelir.
+- **Kaldığın yerden diğer cihazında devam et.** Yazdıkların, gelenler, okuduğun sohbetler ve grupların aynı hesaptaki cihazlar arasında eşitlenir.
+- **Emoji ekle.** Mesaj alanının yanındaki gülen yüze dokunup seç. Yalnız emojiden oluşan mesajlar büyük görünür.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
+- **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
 - **Ekranına göre kullan.** Bilgisayarda kişiler ve sohbet yan yana durur. Telefonda konuşma tüm ekranı kaplar. **Geri** ile listeye dönersin.
 
 ## İlk mesajını gönder
@@ -37,12 +41,37 @@ Turna, mevcut XMPP (Jabber) hesabınla bire bir ve gruplarda yazışabileceğin 
 
 ## Gruplar
 
-Adres alanına bir grup adı yazıp **Gruba katıl**’a bas. O adda bir grup yoksa kendi sunucunda yenisi kurulur. Başka bir sunucudaki grup için tam adresini yaz (`grup@konferans.ornek.org`). Grubu açıp **Davet et** ile arkadaşını çağırabilirsin. Parolalı gruplar henüz desteklenmiyor.
+**Yeni grup**’a bas, bir ad ver ve davet edeceklerini seç. Listende olmayan birini adresiyle ekleyebilirsin. Uçtan uca şifreleme baştan açıktır, istersen kapat. Grup listelenmez, yalnız davet edilenler girebilir.
+
+Var olan bir gruba girmek için tam adresini (`grup@konferans.ornek.org`) yazıp **Gruba katıl**’a bas. Sonradan birini çağırmak için grubu açıp **Davet et**’i kullan. Parolalı gruplar henüz desteklenmiyor.
+
+## Uçtan uca şifreleme
+
+Turna, Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu (XEP-0384, `eu.siacs.conversations.axolotl`) konuşur.
+
+- Karşı tarafın OMEMO anahtarı varsa şifreleme ilk mesajda kendiliğinden açılır. Gruplarda bunun için bütün üyelerin anahtarı olmalı ve grup üyeye özel olmalıdır.
+- Sohbetin üstündeki **kilit** durumu gösterir. Dokununca şifrelemeyi açıp kapatır, cihazların parmak izlerini görürsün.
+- Şifreleme açıkken anahtar bulunamazsa Turna mesajı şifresiz göndermez, metni sana geri verir. Şifreli sohbetteki şifresiz mesajlar **şifresiz** diye işaretlenir.
+- Yeni cihazlara ilk görüldüklerinde güvenilir. Emin olmak için parmak izlerini karşılaştırıp **Doğrula**’ya bas. Birini doğruladıktan sonra o kişinin yeni cihazları onayını bekler.
+- Yeni giriş yaptığın cihaz, girişten önceki şifreli mesajları açamaz. OMEMO böyle çalışır.
+
+**Neyi korumaz?** Sunucun kiminle, ne zaman ve ne kadar yazıştığını, grup adını ve üyelerini görür. Ayrıca şifrelemenin dayandığı [`rusty-ratchet`](https://crates.io/crates/rusty-ratchet) kitaplığı bağımsız bir güvenlik denetiminden geçmedi. Hayati gizlilik gerekiyorsa denetlenmiş bir uygulama kullan.
+
+## Cihazların arasında
+
+Linux’ta ve Android’de aynı hesapla giriş yapman yeterli, ayrıca bir ayar yok.
+
+- Bir cihazdan yazdığın mesaj diğerinde de görünür.
+- Bir cihazda okuduğun sohbet diğerinde de okunmuş sayılır, bildirimi kalkar.
+- Yeni cihazda son yazışmaların kendiliğinden gelir. Öncesi için sohbetin başındaki **Daha eski mesajlar**’a dokun.
+- Katıldığın veya ayrıldığın grup diğer cihazda da açılır veya kapanır.
+
+Bunun için sunucunun mesaj kopyalarını (XEP-0280), mesaj arşivini (XEP-0313) ve kişisel kayıtları (XEP-0163) desteklemesi gerekir. Yaygın sunucuların çoğunda bunlar vardır. Taslaklar cihazda kalır.
 
 ## Arka planda
 
-- **Android** bağlantıyı açık tutmak için kalıcı, sessiz bir bildirim gösterir. Uygulamayı son kullanılanlardan silsen de mesajlar gelir. Telefon uyurken gecikme olmaması için listedeki **Arka plana izin ver** düğmesine dokun. Telefonu yeniden başlattığında Turna’yı bir kez açman gerekir.
-- **Linux** pencereyi kapattığında sistem tepsisinde çalışmayı sürdürür. Tamamen kapatmak için tepsi menüsündeki veya listedeki **Kapat**’ı kullan. Bildirimler için `notify-send`, fotoğraf seçmek için `zenity` veya `kdialog` gerekir.
+- **Android** bağlantıyı açık tutmak için kalıcı, sessiz bir bildirim gösterir. Uygulamayı son kullanılanlardan silsen de mesajlar gelir. Telefon uyurken gecikme olmaması için **Ayarlar**’daki **Arka plana izin ver** düğmesine dokun. Telefonu yeniden başlattığında Turna’yı bir kez açman gerekir.
+- **Linux** pencereyi kapattığında sistem tepsisinde çalışmayı sürdürür. Tamamen kapatmak için tepsi menüsündeki **Kapat**’ı veya **Ayarlar**’daki **Turna’yı kapat**’ı kullan. Bildirimler için `notify-send`, fotoğraf seçmek için `zenity` veya `kdialog`, renkli emoji için Noto Color Emoji yazı tipi gerekir.
 
 ## Bir sonraki açılışta
 
@@ -51,15 +80,17 @@ Başarılı bir girişten sonra Turna son hesabını hatırlar. Uygulamayı yeni
 - **Linux** giriş bilgilerini masaüstünün parola anahtarlığında tutar. Bunun için Secret Service ve `secret-tool` gerekir. Anahtarlığa erişilemezse Turna seni uyarır.
 - **Android** giriş bilgilerini Android Keystore’daki bir anahtarla şifreleyerek uygulamanın özel alanına kaydeder.
 
-Paylaşılan bir cihazda işin bittiğinde **Çıkış**’a bas. Bağlantı kurulamadıysa giriş ekranındaki **Kayıtlı hesabı unut** ile de hesabı kaldırabilirsin.
+Paylaşılan bir cihazda işin bittiğinde **Ayarlar**’dan **Çıkış**’a bas. Bağlantı kurulamadıysa giriş ekranındaki **Kayıtlı hesabı unut** ile de hesabı kaldırabilirsin.
 
 ## Mesajların nerede kalır?
 
-Turna her sohbetin son 500 mesajını yalnızca açık oturum boyunca bellekte tutar. **Çıkış yaptığında veya uygulama tamamen kapandığında mesajlar ve taslaklar silinir.** Sunucudaki eski bire bir yazışmalarını geri yüklemez. Gruplarda son 50 mesaj sunucudan gelir.
+Geçmişin sunucundaki arşivden gelir, ne kadar saklanacağını sunucun belirler. Sunucun arşiv tutmuyorsa **uygulama tamamen kapandığında eski mesajlar görünmez.** Taslaklar her durumda silinir.
 
-Gönderdiğin fotoğraf sunucunun dosya alanına yüklenir. Bağlantısını bilen herkes onu açabilir, saklama süresini sunucun belirler.
+Şifreli bir mesaj yalnız bir kez çözülebilir. Bu yüzden Turna son 5000 şifreli mesajın metnini ve şifreleme anahtarlarını cihazında, anahtarı parola anahtarlığında (Android’de Keystore korumasında) duran şifreli bir dosyada tutar. Şifresiz mesajlar cihaza yazılmaz. **Çıkış** bu dosyayı siler ve cihazını hesabının listesinden kaldırır. Eski şifreli mesajlar bu cihazda bir daha okunamaz.
 
-Turna ile sunucun arasındaki bağlantı STARTTLS ile şifrelenir. Bu sürümde uçtan uca şifreleme (OMEMO) yoktur. Sunucu mesajlarını okuyabilir ve saklayabilir.
+Gönderdiğin fotoğraf sunucunun dosya alanına yüklenir. Şifreli sohbette dosya da şifrelidir, sunucu içeriğini göremez. Şifresiz sohbette bağlantısını bilen herkes fotoğrafı açabilir.
+
+Turna ile sunucun arasındaki bağlantı her zaman STARTTLS ile şifrelenir. Uçtan uca şifreleme kapalıysa sunucu mesajlarını okuyabilir ve saklayabilir.
 
 ## Sık sorulanlar
 
@@ -73,7 +104,7 @@ Giriş ekranındaki **Sunucu ayarları** bölümüne sağlayıcının verdiği a
 <details>
 <summary>Yeni sürümleri nasıl alırım?</summary>
 
-Turna açılışta ve açıkken altı saatte bir GitHub’da yeni sürüm arar. Giriş ekranından veya sohbet listesinden elle de kontrol edebilirsin. Bu sorgu hesap bilgilerini ve mesajlarını içermez.
+Turna açılışta ve açıkken altı saatte bir GitHub’da yeni sürüm arar. Giriş ekranından veya **Ayarlar**’dan elle de kontrol edebilirsin. Bu sorgu hesap bilgilerini ve mesajlarını içermez.
 
 Linux güncellemeyi doğrulayıp kurar. Yeni sürüm bir sonraki açılışta çalışır. Android 10 ve üzeri cihazlarda Turna yeni APK’yı indirip doğrular. **Kur** düğmesine dokunup Android’in onay ekranını izle. Android 8 ve 9’da düğme indirme bağlantısını tarayıcıda açar.
 

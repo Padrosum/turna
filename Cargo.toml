@@ -1,6 +1,6 @@
 [package]
 name="turna"
-version="0.3.0"
+version="0.4.0"
 edition="2024"
 publish=false
 [lib]
@@ -18,9 +18,12 @@ futures="0.3"
 sasl={version="0.5.2",default-features=false}
 image={version="0.25",default-features=false,features=["jpeg","png","webp","gif"]}
 chrono="0.4"
+rusty-ratchet="=0.2.0"
+rand="0.10"
+base64="0.22"
 slint={version="=1.19.1",default-features=false,features=["std","compat-1-2","renderer-software"]}
 [target.'cfg(target_os="linux")'.dependencies]
-slint={version="=1.19.1",default-features=false,features=["backend-winit","unstable-winit-030","system-tray"]}
+slint={version="=1.19.1",default-features=false,features=["backend-winit","unstable-winit-030","unstable-fontique-012","system-tray"]}
 [target.'cfg(target_os="android")'.dependencies]
 jni="0.21"
 slint={version="=1.19.1",default-features=false,features=["backend-android-activity-06"]}

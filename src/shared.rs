@@ -80,6 +80,10 @@ pub fn notify(chat: &str, title: &str, body: &str, group: bool) {
     let body = body.chars().take(240).collect::<String>();
     crate::system::notify(chat, title, &body, group);
 }
+/// Sohbet başka bir cihazda okundu, bildirimi kaldır.
+pub fn clear(chat: &str) {
+    crate::system::clear(chat);
+}
 pub fn closed() {
     crate::system::closed();
 }

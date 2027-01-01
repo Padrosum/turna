@@ -8,6 +8,7 @@ const SENT: u32 = 1920;
 const SHOWN: u32 = 1280;
 const LIMIT: u64 = 16 * 1024 * 1024;
 /// Yalnız yerel sunucu sınaması şifresiz HTTP kullanır.
+const SEALED: &str = "aesgcm://";
 const SECURE: bool = !cfg!(feature = "tls-test");
 
 fn decode(data: &[u8]) -> Result<DynamicImage> {
@@ -55,7 +56,9 @@ pub fn prepare(data: &[u8]) -> Result<(Vec<u8>, Pixels)> {
 /// İleti yalnızca bir görsel bağlantısıysa o bağlantıyı verir.
 pub fn link(text: &str) -> Option<String> {
     let text = text.trim();
-    let secure = text.starts_with("https://") || (!SECURE && text.starts_with("http://"));
+    let secure = text.starts_with("https://")
+        || text.starts_with(SEALED)
+        || (!SECURE && text.starts_with("http://"));
     if !secure || text.contains(char::is_whitespace) {
         return None;
     }
@@ -73,10 +76,23 @@ fn agent() -> ureq::Agent {
             .build(),
     )
 }
-pub fn upload(slot: &SlotResult, jpeg: &[u8]) -> Result<()> {
+/// Şifreli dosyanın türü sunucuya söylenmez.
+pub fn mime(sealed: bool) -> &'static str {
+    if sealed {
+        "application/octet-stream"
+    } else {
+        "image/jpeg"
+    }
+}
+/// Dosya anahtarı bağlantının `#` sonrasında, yalnız şifreli mesajın içinde taşınır.
+pub fn sealed_link(url: &str, secret: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    format!("{SEALED}{rest}#{secret}")
+}
+pub fn upload(slot: &SlotResult, jpeg: &[u8], sealed: bool) -> Result<()> {
     let mut request = agent()
         .put(&slot.put.url)
-        .header("Content-Type", "image/jpeg");
+        .header("Content-Type", mime(sealed));
     for header in &slot.put.headers {
         request = request.header(header.name.as_str(), header.value.replace(['\r', '\n'], ""));
     }
@@ -84,12 +100,25 @@ pub fn upload(slot: &SlotResult, jpeg: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn fetch(url: &str) -> Result<Pixels> {
-    let mut response = agent().get(url).header("User-Agent", "Turna").call()?;
+    let sealed = url
+        .strip_prefix(SEALED)
+        .map(|rest| rest.split_once('#').ok_or("Dosya anahtarı yok"))
+        .transpose()?;
+    let scheme = if SECURE { "https" } else { "http" };
+    let address = match sealed {
+        Some((rest, _)) => format!("{scheme}://{rest}"),
+        None => url.to_owned(),
+    };
+    let mut response = agent().get(&address).header("User-Agent", "Turna").call()?;
     let data = response
         .body_mut()
         .with_config()
         .limit(LIMIT)
         .read_to_vec()?;
+    let data = match sealed {
+        Some((_, secret)) => crate::omemo::open_file(&data, secret)?,
+        None => data,
+    };
     Ok(pixels(decode(&data)?))
 }
 

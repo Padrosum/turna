@@ -19,13 +19,16 @@ Android grafik kitaplığının gerektirdiği C++ işlevleri için NDK r30 kulla
 
 ## Doğrulama
 
-`cargo test --release` adres ve güncelleme testlerini çalıştırır. Linux Secret Service için `cargo test --release --lib keyring_cycle -- --ignored` ayrı deneme kaydıyla saklama, okuma ve silmeyi doğrular. `python3 server_test.py` Docker'da geçici bir Prosody sunucusu açar. STARTTLS, mesaj, grup kurma, davet, fotoğraf yükleme ve indirme, sunucu yeniden başlayınca geri bağlanma ve yanlış parolayı sınar. `python3 server_test.py serve` aynı sunucuyu elle deneme için açık tutar. Yalnız test derlemesi yerel sertifika deposunu etkinleştirir.
+`cargo test --release` adres ve güncelleme testlerini çalıştırır. Linux Secret Service için `cargo test --release --lib keyring_cycle -- --ignored` ayrı deneme kaydıyla saklama, okuma ve silmeyi doğrular. `python3 server_test.py` Docker'da geçici bir Prosody sunucusu açar. STARTTLS, mesaj, grup kurma, davet, fotoğraf yükleme ve indirme, aynı hesabın iki cihazı arasında eşitleme, ağ kesilince kaçan mesajlar, sunucu yeniden başlayınca geri bağlanma, yanlış parola ve OMEMO'yu sınar. Her test kendi sunucusunda, hepsi aynı anda koşar. Tek test için adını ver: `python3 server_test.py encrypted_chats`. `foreign_client`, `tests/omemo_peer.py` içindeki bağımsız slixmpp-omemo istemcisiyle uyumu doğrular. `python3 server_test.py serve` aynı sunucuyu elle deneme için açık tutar. Yalnız test derlemesi yerel sertifika deposunu etkinleştirir.
 
-`TURNA_PREVIEW=chat cargo run --release --features preview` örnek konuşmayı gösterir, `target/preview.ppm` kaydeder ve kapanır. Giriş için `login` kullan.
+`TURNA_PREVIEW=chat cargo run --release --features preview` örnek konuşmayı gösterir, `target/preview.ppm` kaydeder ve kapanır. Giriş için `login` kullan. `chat-dark`, `chat-settings`, `chat-newgroup`, `chat-keys` ve `mobile` sözcükleri birleştirilebilir.
 
 ## Yapı
 
 - `src/net.rs` ayrı iş parçacığında XMPP oturumunu yürütür ve `Update` olayları yayar.
+- Eşitleme `net.rs` içindedir. Canlı mesaj, diğer cihazın kopyası (Carbons) ve arşiv (MAM) tek yerden, `deliver` üzerinden geçer ve bir kez gösterilir. Okunma durumu hesabın özel `urn:xmpp:mds:displayed:0` kaydında (XEP-0490) arşiv kimliğiyle tutulur. Kopya ve arşiv yalnız kendi sunucumuzdan kabul edilir.
+- `src/omemo.rs` OMEMO anahtarlarını, oturumlarını, güven kararlarını ve çözülmüş metinleri tutar. Dosyalar AES-256-GCM ile şifrelidir, anahtarı `Login::key` alanında anahtarlıkta durur. Gönderimden önce kasa diske yazılır. `net.rs` mesajları `outbox` içinde bekletir, `plan` eksik cihaz listesi ve paketleri ister. Geçmişten gelen şifreliler sayfa bitince zaman sırasıyla çözülür.
+- Renkler ve yazı boyutu `app.slint` içindeki `Theme` üzerinden okunur. Bileşene sabit renk yazma. Seçimler `look.json` dosyasındadır.
 - `src/shared.rs` arayüzü uyandırır ve kullanıcının hangi sohbete baktığını bilir. Yoklama zamanlayıcısı yoktur, boştayken işlemci kullanılmaz.
 - `src/desktop.rs` ve `src/android.rs` aynı işlevlerin iki sürümüdür (bildirim, fotoğraf seçimi).
 - Android'de bağlantı `LinkService` ön plan servisiyle yaşar. Ekran kapanınca durum `PARKED` içinde bekler. Süreç ölürse servis kayıtlı hesapla arayüzsüz yeniden bağlanır.
