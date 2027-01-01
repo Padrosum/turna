@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Turna: Linux ve Android için XMPP sohbet uygulaması</title>
+<meta name="description" content="Turna, Linux ve Android için Türkçe bir XMPP sohbet uygulaması. Bire bir ve gruplarda yazış, sesli mesaj ve dosya gönder, sunucunu kendin seç.">
+<meta name="theme-color" content="#f5d6b3">
+<link rel="icon" href="img/turna.svg" type="image/svg+xml">
+<link rel="preload" href="font/familjen-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="stil.css">
+<script>
+try{var t=localStorage.getItem("turna-tema")}catch(e){}
+document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark)").matches?"gece":"gunduz");
+</script>
+</head>
+<body>
+<a class="atla" href="#icerik">İçeriğe geç</a>
+
+<header class="ust">
+  <a class="marka" href="#"><img src="img/turna.svg" alt="" width="40" height="34">Turna</a>
+  <nav aria-label="Sayfa">
+    <a href="#sohbet">Özellikler</a>
+    <a href="#sifreleme">Şifreleme</a>
+    <a href="#basla">Nasıl başlanır?</a>
+    <a href="https://github.com/Padrosum/turna">GitHub</a>
+  </nav>
+  <button id="tema" type="button">Geceyi getir</button>
+</header>
+
+<main id="icerik">
+<section class="gok">
+  <div class="sahne" aria-hidden="true">
+    <div class="ay"></div>
+    <div class="gunes" id="gunes"></div>
+    <svg class="suru" viewBox="0 0 420 220">
+      <path d="m75 131 77-43-33-52 37 26 16 21 64-39-45 50 37 4-37 3-22 7-12-6z"/>
+      <path d="m228 70 48-23-25-45 37 41 47-20-35 26 30 7-37-1-9 4-6-5z"/>
+      <path d="m330 190 36-17-17-26 26 24 30-11-21 16 21 5-32-1z"/>
+    </svg>
+    <svg class="tepeler" viewBox="0 0 1600 340" preserveAspectRatio="xMidYMax slice">
+      <path class="t1" d="M0 150 110 92l70 22 120-74 40 18 130-50 96 70 88-30 120 64 150-92 84 40 70-34 132 96 96-44 110 52 184-88v298H0z"/>
+      <path class="t2" d="M0 176q190-20 430 92l270-30 210-96q160 20 320 84l370-118v232H0z"/>
+      <path class="t3" d="M0 262q240-50 620 36l330-14 260-52q190 6 390-34v142H0z"/>
+    </svg>
+  </div>
+  <div class="soz">
+    <h1>Mesajlaş, sunucunu kendin&nbsp;seç.</h1>
+    <p>Turna, Linux ve Android için Türkçe bir sohbet uygulaması. XMPP kullanır: farklı sunuculardaki, farklı uygulamalardaki insanlarla yazışabilirsin.</p>
+    <div class="indir">
+      <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Android için indir<small>Android 8 ve üzeri, ARM64</small></a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Linux için indir<small>x86_64 arşivi</small></a>
+    </div>
+  </div>
+</section>
+
+<section class="su">
+  <div class="yansima" aria-hidden="true"><svg viewBox="0 0 240 300"><path d="M20 0h200l-46 9 40 8-62 8 36 9-50 8 30 10-44 9 52 10-34 12 22 14-40 12 26 18-34 14 18 22-22 18 12 30-10 40-8-40 10-30-24-18 20-22-36-14 28-18-42-12 24-14-38-12 54-10-48-9 34-10-54-8 40-9-66-8 44-8z"/></svg></div>
+  <figure class="ekran">
+    <div class="pencere">
+      <img class="g" src="img/masaustu.webp" width="2360" height="1378" alt="Turna bilgisayarda: solda sohbet listesi, sağda Ada ile yanıtlı ve tepkili bir yazışma">
+      <img class="k" src="img/masaustu-gece.webp" width="2360" height="1378" alt="Turna bilgisayarda, karanlık temada aynı yazışma">
+    </div>
+    <div class="telefon">
+      <img class="g" src="img/telefon.webp" width="760" height="1400" alt="Aynı yazışma telefonda, tüm ekranı kaplıyor">
+      <img class="k" src="img/telefon-gece.webp" width="760" height="1400" alt="Aynı yazışma telefonda, karanlık temada">
+    </div>
+    <figcaption>Aynı hesap, iki cihazda. Birinde yazdığın diğerinde görünür, birinde okuduğun diğerinde okunmuş sayılır.</figcaption>
+  </figure>
+
+  <div class="ic" id="sohbet">
+    <h2>Bir sohbette neler yapabilirsin?</h2>
+    <ol class="akis">
+      <li class="ben">
+        <div class="balon"><blockquote><b>Ada</b>Göl kenarında buluşalım mı?</blockquote>Olur, gün batımından önce orada olurum.<span class="alt">18:04, düzenlendi, Okundu</span></div>
+        <div class="not"><h3>Yanıtla, sonradan düzelt</h3><p>Mesajı alıntılayıp cevap ver, yazım hatanı gönderdikten sonra düzelt. Yazıyor ve okundu bilgisini istersen kapat.</p></div>
+      </li>
+      <li>
+        <div class="balon ses"><svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true"><circle cx="21" cy="21" r="21"/><path d="M17 13v16l13-8z"/></svg><span>Sesli mesaj<i></i></span><span class="alt">0:07</span></div>
+        <div class="not"><h3>Sesli mesaj bırak</h3><p>Kaydet, göndermeden önce dinle. Bir kayıt 10 dakikaya kadar sürebilir.</p></div>
+      </li>
+      <li class="ben">
+        <div class="balon dosya"><b>gezi-video.mp4</b>Video, 48 MB<span class="alt">18:09, İletildi</span></div>
+        <div class="not"><h3>Dosya, video ve fotoğraf yolla</h3><p>100 MB’a kadar her tür dosya gider, sunucunun sınırı daha düşükse Turna söyler. Kamera düğmesiyle gönderdiğin fotoğraftan konum bilgisi silinir.</p></div>
+      </li>
+      <li>
+        <div class="balon">Harika! Geçen hafta burada turnalar vardı.<span class="tepki"><span>👍</span><span>❤️ 2</span></span></div>
+        <div class="not"><h3>Tepki ver</h3><p>Her şeye cevap yazman gerekmez. Mesaja dokun, bir emoji seç.</p></div>
+      </li>
+      <li class="ben">
+        <div class="balon silik">Bu mesaj silindi<span class="alt">18:12</span></div>
+        <div class="not"><h3>Mesajını geri al</h3><p>Yalnız kendi cihazından veya herkesten sil. Karşı tarafın uygulaması silmeyi desteklemiyorsa mesaj orada kalabilir.</p></div>
+      </li>
+    </ol>
+  </div>
+
+  <div class="ic ikili">
+    <div class="telefon tek">
+      <img class="g" loading="lazy" src="img/grup.webp" width="760" height="1400" alt="Kuş gözlemi adlı grupta mesajlar ve bir fotoğraf">
+      <img class="k" loading="lazy" src="img/grup-gece.webp" width="760" height="1400" alt="Kuş gözlemi grubu karanlık temada">
+    </div>
+    <div>
+      <h2>Kalabalıkken de, internet yokken de</h2>
+      <dl>
+        <dt>Gruplar</dt><dd>Bir ad ver, kişileri seç, grup hazır. Hiçbir yerde listelenmez, yalnız davet ettiklerin girer.</dd>
+        <dt>Geçmiş</dt><dd>Mesajların cihazında şifreli durur, bağlantı olmadan açılır ve aranır. Parolalı yedekle başka cihaza taşırsın.</dd>
+        <dt>Bildirim</dt><dd>Uygulamayı kapatsan da yeni mesajdan haberin olur. Kopan bağlantıyı Turna kendisi kurar.</dd>
+        <dt>Görünüm</dt><dd>Aydınlık ve karanlık tema, dört renk, dört yazı boyutu.</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="derin" id="sifreleme">
+  <svg class="kiyi" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 61V30l210 9-90 7 330-6-130 9 340-15-70 11 330-19-90 15 370-24v44z"/></svg>
+  <div class="ic">
+    <h2>Uçtan uca şifreleme, sınırlarıyla birlikte</h2>
+    <p class="giris">Turna; Conversations, Gajim ve Dino’nun da kullandığı OMEMO’yu konuşur. Karşı tarafın uygulaması destekliyorsa şifreleme kendiliğinden açılır.</p>
+    <div class="terazi">
+      <div>
+        <h3>Korur</h3>
+        <ul>
+          <li>Mesajların, fotoğrafların, dosyaların ve sesli mesajların içeriğini sunucu göremez.</li>
+          <li>Şifreleme açıkken anahtar bulunamazsa mesaj şifresiz gitmez, metin sana geri döner.</li>
+          <li>Parmak izlerini karşılaştırıp karşındakinin cihazını doğrulayabilirsin.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Korumaz</h3>
+        <ul>
+          <li>Sunucun kiminle, ne zaman ve ne kadar yazıştığını, grup adını ve üyelerini görür.</li>
+          <li>Tepki emojileri, yazıyor ve okundu bilgileri şifrelenmez.</li>
+          <li>Kullandığı şifreleme kitaplığı bağımsız bir denetimden geçmedi. Hayati gizlilik gerekiyorsa denetlenmiş bir uygulama seç.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="dip" id="basla">
+  <svg class="kiyi" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 61V14l300 17-110 8 420-10-160 11 330-4-80 9 310 3-120 6 310-18v25z"/></svg>
+  <div class="ic">
+    <h2>İlk mesajına üç adım</h2>
+    <ol class="adim">
+      <li><h3>Kur</h3><p>Android’de APK’yı indirip aç ve kurulumu onayla. Linux’ta arşivi boş bir klasöre çıkar, içinde <code>./install.sh</code> çalıştır.</p></li>
+      <li><h3>Hesap aç veya gir</h3><p>Hesabın yoksa Yeni hesap aç’a dokun, sunucunu seç, ad ve parola belirle. Telefon numarası istenmez. XMPP hesabın varsa onunla gir.</p></li>
+      <li><h3>Yaz</h3><p>Kişiler’e arkadaşının adresini ekle. Adresler <code>ad@ornek.org</code> biçimindedir, sunucularınız farklı olabilir.</p></li>
+    </ol>
+
+    <h2 class="ara">Hangi sunucuyu seçmeliyim?</h2>
+    <p class="giris">Kararsızsan jabber.de ile başla. Hepsi ücretsiz, hangisini seçersen seç diğerlerindeki insanlarla yazışabilirsin.</p>
+    <ul class="sunucu">
+      <li><b>jabber.de</b><span>Önerilen. Hesabı Turna’nın içinden açarsın.</span></li>
+      <li><b>uuxo.net</b><span>Hesabı Turna’nın içinden açarsın.</span></li>
+      <li><b>movim.eu</b><span>Hesap kendi sitesinde açılır, Turna sayfayı getirir.</span></li>
+      <li><b>TurnaChat</b><span>Turna’nın kendi sunucusu. Yalnız davetle hesap açılır.</span></li>
+    </ul>
+
+    <h2 class="ara">Sık sorulanlar</h2>
+    <div class="sss">
+      <details><summary>Turna ücretli mi?</summary><p>Hayır. Turna ücretsiz ve özgür yazılım. Kaynak kodu GitHub’da, GPL 3.0 lisansıyla açık.</p></details>
+      <details><summary>Yeni sürümler nasıl geliyor?</summary><p>Turna yeni sürümü kendisi arar. Linux’ta indirip kurar, bir sonraki açılışta geçerli olur. Android 10 ve üzerinde indirir, kurulum için senden onay ister. Android 8 ve 9’da indirme bağlantısını tarayıcıda açar.</p></details>
+      <details><summary>Parolamı unutursam ne olur?</summary><p>Turna parolanı geri getiremez, bu yüzden bir yere kaydet. Hesabın seçtiğin sunucudadır.</p></details>
+      <details><summary>Windows veya iPhone sürümü var mı?</summary><p>Şimdilik yok. Oradaki arkadaşların başka bir XMPP uygulaması kullanıp seninle yine yazışabilir.</p></details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="taban">
+  <div class="ic">
+    <p class="son">Gölün dibine geldin. Yukarıda biri mesajını bekliyor olabilir.</p>
+    <div class="indir">
+      <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Android için indir</a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Linux için indir</a>
+    </div>
+    <ul>
+      <li><a href="https://github.com/Padrosum/turna">Kaynak kodu</a></li>
+      <li><a href="https://github.com/Padrosum/turna/releases/latest">Sürüm notları</a></li>
+      <li><a href="https://github.com/Padrosum/turna/issues">Sorun bildir</a></li>
+      <li><a href="https://github.com/Padrosum/turna/blob/main/LICENSE">GPL 3.0 lisansı</a></li>
+    </ul>
+  </div>
+</footer>
+<script>
+const kok=document.documentElement,dugme=document.getElementById("tema");
+function yaz(){const g=kok.dataset.tema=="gece";dugme.textContent=g?"Gündüzü getir":"Geceyi getir";document.querySelector("meta[name=theme-color]").content=g?"#13272d":"#f5d6b3"}
+function cevir(){kok.dataset.tema=kok.dataset.tema=="gece"?"gunduz":"gece";try{localStorage.setItem("turna-tema",kok.dataset.tema)}catch(e){}yaz()}
+dugme.onclick=cevir;document.querySelector(".sahne").onclick=e=>{if(e.target.matches(".gunes,.ay"))cevir()};yaz();
+kok.dataset.os=/Android/.test(navigator.userAgent)?"android":/Linux/.test(navigator.userAgent)?"linux":"";
+</script>
+</body>
+</html>
