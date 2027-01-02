@@ -21,6 +21,12 @@ app=target/appdir
 rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/share/icons/hicolor/scalable/apps"
 cp dist/turna "$app/usr/bin/turna"
+# X11 klavye kitaplığı her sistemde kurulu değil, yoksa Turna açılmaz. AppImage kendi kopyasını taşır.
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/$app:/a" turna-linux bash -euc '
+    mkdir -p /a/usr/lib /a/usr/share/doc
+    cp -L /usr/lib/x86_64-linux-gnu/{libxkbcommon.so.0,libxkbcommon-x11.so.0,libxcb-xkb.so.1} /a/usr/lib/
+    for p in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do cp -L "/usr/share/doc/$p/copyright" "/a/usr/share/doc/$p"; done
+    patchelf --force-rpath --set-rpath "\$ORIGIN/../lib" /a/usr/bin/turna'
 cp src/bird.svg "$app/turna.svg"
 cp src/bird.svg "$app/usr/share/icons/hicolor/scalable/apps/turna.svg"
 ln -s turna.svg "$app/.DirIcon"
