@@ -19,6 +19,8 @@ pub enum Signal {
     Saved(String, Option<String>),
     /// Yedeğin İndirilenler'deki adı, kaydedilemediyse boş.
     BackupSaved(Option<String>),
+    /// Arayüzün dili değişti, hazır metinler yenilensin.
+    Spoken,
     Audio(crate::voice::Audio),
     /// Mikrofon izni sonucu.
     Mic(bool),

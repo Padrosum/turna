@@ -1,4 +1,5 @@
 //! Kişiler bölümü, arama, geçmiş ayarları ve yedeğin arayüz tarafı.
+use crate::words::{say, tr};
 use crate::{
     Chat, Friend, Match, Mate, State, Turna, address, model,
     net::{Cmd, Hit, Line, fold},
@@ -28,19 +29,19 @@ impl Chat {
     /// Çevrimiçi durumu, bilinmiyorsa boş.
     pub fn state(&self) -> Option<&'static str> {
         Some(match self.presence {
-            3 => "Çevrimiçi",
-            2 => "Uzakta",
-            1 => "Meşgul",
+            3 => tr("Çevrimiçi"),
+            2 => tr("Uzakta"),
+            1 => tr("Meşgul"),
             _ => return None,
         })
     }
     fn friend(&self) -> Friend {
         let detail = if self.blocked {
-            format!("Engellendi · {}", self.id)
+            say!("Engellendi · {}", self.id)
         } else if self.asked {
-            "Seni eklemek istiyor".into()
+            tr("Seni eklemek istiyor").into()
         } else if self.waiting {
-            format!("Onay bekleniyor · {}", self.id)
+            say!("Onay bekleniyor · {}", self.id)
         } else {
             self.id.clone()
         };
@@ -205,7 +206,7 @@ impl State {
         } else {
             m.name.clone()
         };
-        let role = ["Konuk", "Üye", "Yönetici", "Kurucu"][m.rank.min(3) as usize];
+        let role = tr(["Konuk", "Üye", "Yönetici", "Kurucu"][m.rank.min(3) as usize]);
         Mate {
             id: m.jid.as_str().into(),
             initial: initial(&m.name).into(),
@@ -253,7 +254,7 @@ impl State {
         let text = match &name {
             Some(name) => {
                 w.set_page("settings".into());
-                format!("Yedek İndirilenler klasöründe: {name}")
+                say!("Yedek İndirilenler klasöründe: {}", name)
             }
             None => "Yedek kaydedilemedi. Boş alanı kontrol et.".into(),
         };
@@ -278,7 +279,7 @@ impl State {
                 w.set_page("settings".into());
                 w.set_notice(match count {
                     0 => "Yedekteki bütün mesajlar zaten bu cihazda.".into(),
-                    n => format!("{n} mesaj geri yüklendi.").into(),
+                    n => crate::words::count(n, "{} mesaj geri yüklendi.").into(),
                 });
                 w.set_info(w.get_notice());
                 let active = w.get_active();
@@ -312,7 +313,7 @@ impl State {
         match result {
             Ok(count) => {
                 w.set_spare_entry("".into());
-                w.set_notice(format!("{count} mesaj geri yüklendi.").into());
+                w.set_notice(crate::words::count(count, "{} mesaj geri yüklendi.").into());
                 w.set_info(w.get_notice());
                 let active = w.get_active();
                 self.recall_photos(&active);

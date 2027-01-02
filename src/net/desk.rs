@@ -1,6 +1,7 @@
 //! Sunucu yönetimi: üyeler, davet, parola ve hesap silme (XEP-0133, XEP-0401).
 //! Sunucu bu komutları yalnız yöneticiye gösterir, yetkiyi de kendisi denetler.
 use super::*;
+use crate::words::say;
 
 const COMMANDS: &str = "http://jabber.org/protocol/commands";
 const ADMIN: &str = "http://jabber.org/protocol/admin";
@@ -147,7 +148,7 @@ impl Session {
                 self.desk.online.remove(&id);
                 self.show_desk();
                 self.emit
-                    .emit(Update::Notice(format!("{id} hesabı silindi.")));
+                    .emit(Update::Notice(say!("{} hesabı silindi.", id)));
             }
         }
     }

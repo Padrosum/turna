@@ -1,4 +1,5 @@
 use crate::Turna;
+use crate::words::{say, tr};
 use ring::{digest, signature};
 use semver::Version;
 use slint::ComponentHandle;
@@ -214,14 +215,22 @@ fn check(platform: &Platform) -> Result<(String, Option<String>, bool)> {
     if let Some(package) = package()? {
         let (version, hash) = package.latest()?;
         if version <= Version::parse(CURRENT)? {
-            return Ok((format!("v{CURRENT} · Güncel"), None, false));
+            return Ok((
+                crate::words::parts(&format!("v{CURRENT} · Güncel")),
+                None,
+                false,
+            ));
         }
         replace(&package.place, &package.download(&version, &hash)?, &hash)?;
-        return Ok((format!("v{version} kuruldu · Yeniden aç"), None, true));
+        return Ok((say!("v{} kuruldu · Yeniden aç", version), None, true));
     }
     let r = latest()?;
     if r.version <= Version::parse(CURRENT)? {
-        return Ok((format!("v{CURRENT} · Güncel"), None, false));
+        return Ok((
+            crate::words::parts(&format!("v{CURRENT} · Güncel")),
+            None,
+            false,
+        ));
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -238,18 +247,22 @@ fn check(platform: &Platform) -> Result<(String, Option<String>, bool)> {
             return Err("Uygulama değişti".into());
         }
         replace(&exe, &data, &r.linux)?;
-        Ok((format!("v{} kuruldu · Yeniden aç", r.version), None, true))
+        Ok((say!("v{} kuruldu · Yeniden aç", r.version), None, true))
     }
     #[cfg(target_os = "android")]
     {
         let uri = crate::installer::stage(platform, &r.version.to_string(), || r.download(true))?;
-        Ok((format!("v{} sürümünü kur", r.version), Some(uri), false))
+        Ok((say!("v{} sürümünü kur", r.version), Some(uri), false))
     }
 }
 
+/// Güncelleme düğmesinin ilk yazısı.
+pub fn idle() -> String {
+    crate::words::parts(&format!("v{CURRENT} · Güncelleme ara"))
+}
 pub fn setup(w: &Turna, platform: Platform) -> slint::Timer {
     let weak = w.as_weak();
-    w.set_release_text(format!("v{CURRENT} · Güncelleme ara").into());
+    w.set_release_text(idle().into());
     w.on_upgrade(move || {
         let w = weak.unwrap();
         if w.get_checking() || w.get_installed() {
@@ -258,12 +271,12 @@ pub fn setup(w: &Turna, platform: Platform) -> slint::Timer {
         #[cfg(target_os = "android")]
         if !w.get_apk().is_empty() {
             if crate::installer::open(&platform, &w.get_apk(), crate::installer::MIME).is_err() {
-                w.set_release_text("Kurulum açılmadı · Tekrar dene".into());
+                w.set_release_text(crate::words::parts("Kurulum açılmadı · Tekrar dene").into());
             }
             return;
         }
         w.set_checking(true);
-        w.set_release_text("Güncelleme aranıyor…".into());
+        w.set_release_text(tr("Güncelleme aranıyor…").into());
         let weak = w.as_weak();
         let platform = platform.clone();
         std::thread::spawn(move || {
@@ -280,7 +293,9 @@ pub fn setup(w: &Turna, platform: Platform) -> slint::Timer {
                     }
                     Err(err) => {
                         eprintln!("Turna: {err}");
-                        w.set_release_text(format!("v{CURRENT} · Tekrar dene").into());
+                        w.set_release_text(
+                            crate::words::parts(&format!("v{CURRENT} · Tekrar dene")).into(),
+                        );
                     }
                 }
             });

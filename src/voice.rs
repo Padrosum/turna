@@ -1,4 +1,5 @@
 //! Sesli mesajın kaydı, ön dinlemesi ve çalınması.
+use crate::words::{say, tr};
 use crate::{State, Turna, address, net::Cmd, net::Sound, system, update::Platform};
 use std::time::{Duration, Instant};
 
@@ -149,7 +150,7 @@ impl Voice {
             match (&self.take, self.since) {
                 (Some(take), _) => clock(length(take).unwrap_or(0)),
                 (None, Some(since)) => clock(since.elapsed().as_millis() as i64),
-                (None, None) => "Hazırlanıyor…".into(),
+                (None, None) => tr("Hazırlanıyor…").into(),
             }
             .into(),
         );
@@ -179,7 +180,7 @@ impl State {
             w.set_info("Arama sürerken sesli mesaj kaydedilemez.".into());
         } else if !self.voice.chat.is_empty() {
             let name = self.chat(&self.voice.chat.clone()).title().to_owned();
-            w.set_info(format!("Önce {name} sohbetindeki kaydı gönder veya sil.").into());
+            w.set_info(say!("Önce {} sohbetindeki kaydı gönder veya sil.", name).into());
         } else if let Some(app) = self.voice.app.clone() {
             w.set_info("".into());
             self.voice.stop();

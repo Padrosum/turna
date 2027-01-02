@@ -1,4 +1,5 @@
 //! Java katmanı (MainActivity, LinkService) ile bağlantı.
+use crate::words::tr;
 use crate::{
     call::Mixer,
     lens::{Frame, Lens, Plane},
@@ -38,6 +39,7 @@ impl Context {
             vm: Arc::new(vm),
             object,
         })
+        .inspect(|c| log(with_env(c, |env, _| listen(env))))
     }
     fn service(env: &JNIEnv, this: &JObject) -> Result<Self> {
         Ok(Self {
@@ -53,6 +55,21 @@ pub fn with_env<T>(app: &Context, f: impl FnOnce(&mut JNIEnv, &JObject) -> Resul
         env.exception_clear()?;
     }
     result
+}
+/// Cihazın dili, ör. "tr-TR".
+pub fn language() -> String {
+    LANGUAGE.lock().unwrap().clone()
+}
+static LANGUAGE: Mutex<String> = Mutex::new(String::new());
+/// Etkinlik ve servis ayrı başlayabilir, ikisi de dili buradan öğrenir.
+fn listen(env: &mut JNIEnv) -> Result<()> {
+    let locale = "java/util/Locale";
+    let signature = "()Ljava/util/Locale;";
+    let locale = env.call_static_method(locale, "getDefault", signature, &[])?;
+    let tag = env.call_method(locale.l()?, "toLanguageTag", "()Ljava/lang/String;", &[])?;
+    let tag = JString::from(tag.l()?);
+    *LANGUAGE.lock().unwrap() = env.get_string(&tag)?.into();
+    Ok(())
 }
 pub fn files_dir(app: &Context) -> Result<PathBuf> {
     with_env(app, |env, context| {
@@ -425,8 +442,25 @@ pub fn closed() {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_dev_padros_turna_LinkService_bind(env: JNIEnv, this: JObject) {
-    *SERVICE.lock().unwrap() = Context::service(&env, &this).ok();
+extern "system" fn Java_dev_padros_turna_LinkService_bind(mut env: JNIEnv, this: JObject) {
+    log(listen(&mut env));
+    let context = Context::service(&env, &this).ok();
+    if let Some(context) = &context {
+        crate::speak(context);
+    }
+    *SERVICE.lock().unwrap() = context;
+}
+/// Java tarafındaki metnin seçili dildeki karşılığı.
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_LinkService_word<'a>(
+    mut env: JNIEnv<'a>,
+    _: JClass,
+    text: JString<'a>,
+) -> JString<'a> {
+    let Ok(word) = env.get_string(&text).map(String::from) else {
+        return text;
+    };
+    env.new_string(crate::words::tr(&word)).unwrap_or(text)
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_padros_turna_LinkService_unbind(_: JNIEnv, _: JObject) {

@@ -1,5 +1,6 @@
 //! Açık grup araması ve sunucu yönetimi sayfaları.
 use crate::net::{Cmd, Place, address};
+use crate::words::tr;
 use crate::{Member, Spot, State, Turna, model, people};
 use slint::ComponentHandle;
 
@@ -14,8 +15,8 @@ pub struct Search {
 impl State {
     fn spot(&self, p: &Place) -> Spot {
         let people = match p.people {
-            _ if p.near => "Senin sunucunda".into(),
-            Some(n) => format!("{n} kişi"),
+            _ if p.near => tr("Senin sunucunda").into(),
+            Some(n) => crate::words::count(n as usize, "{} kişi"),
             None => String::new(),
         };
         let parts = [people, language(&p.language)];
@@ -105,7 +106,7 @@ impl State {
                 id: m.jid.as_str().into(),
                 title: name.into(),
                 initial: people::initial(name).into(),
-                detail: format!("{state} · {}", m.jid).into(),
+                detail: format!("{} · {}", tr(state), m.jid).into(),
                 me: m.me,
                 here: m.here,
             }
@@ -130,7 +131,7 @@ fn language(code: &str) -> String {
         "ar" => "Arapça",
         _ => "",
     };
-    name.into()
+    tr(name).into()
 }
 pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>) {
     let bind = || {

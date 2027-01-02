@@ -82,12 +82,16 @@ impl Session {
         }
     }
 }
+/// Gruptan özel yazanın adının sonu. Saklanan mesajda iki dilden biri olabilir.
+const PRIVATE: &str = " · yalnızca sana";
 impl Session {
     /// Mesaj bildirim göstersin mi. Açık grupta yalnız adımız geçince gösterir.
     pub(super) fn loud(&self, a: &Arrival, text: &str) -> bool {
         let open = self.metas.get(&a.chat).is_some_and(|m| m.open);
         let room = address(&a.chat).and_then(|j| self.rooms.get(&j));
-        let private = a.sender.ends_with("yalnızca sana");
+        let private = [PRIVATE, " · only to you"]
+            .iter()
+            .any(|s| a.sender.ends_with(s));
         !open || private || room.is_none_or(|r| calls(text, &r.nick))
     }
 }

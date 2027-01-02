@@ -1,4 +1,5 @@
 //! Aramanın arayüz tarafı.
+use crate::words::tr;
 use crate::{
     State, Turna,
     net::{Cmd, Stage, address},
@@ -112,13 +113,13 @@ impl State {
         });
         w.set_call_text(
             match (call.stage, call.since) {
-                (Stage::Calling, _) => "Aranıyor…".into(),
-                (Stage::Ringing, _) => "Çalıyor…".into(),
-                (Stage::Incoming, _) if call.lens.is_some() => "Görüntülü arıyor".into(),
-                (Stage::Incoming, _) => "Seni arıyor".into(),
-                (Stage::Weak, _) => "Bağlantı koptu, bekleniyor…".into(),
+                (Stage::Calling, _) => tr("Aranıyor…").into(),
+                (Stage::Ringing, _) => tr("Çalıyor…").into(),
+                (Stage::Incoming, _) if call.lens.is_some() => tr("Görüntülü arıyor").into(),
+                (Stage::Incoming, _) => tr("Seni arıyor").into(),
+                (Stage::Weak, _) => tr("Bağlantı koptu, bekleniyor…").into(),
                 (_, Some(since)) => clock(since.elapsed().as_millis() as i64),
-                _ => "Bağlanıyor…".to_owned(),
+                _ => tr("Bağlanıyor…").to_owned(),
             }
             .into(),
         );

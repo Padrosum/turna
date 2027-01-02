@@ -1,3 +1,4 @@
+use crate::words::{say, tr};
 use crate::{
     omemo::{self, Opened, Trust, Vault},
     photo::{self, Face, Pixels},
@@ -203,6 +204,27 @@ pub struct Line {
     pub reactions: Vec<(String, usize)>,
     /// Kendi tepkimiz.
     pub mine: String,
+}
+/// Mesajın yerine Turna'nın yazdığı açıklamalar. Saklanırken Türkçe kalır, gösterilirken çevrilir.
+const SEALED: [&str; 6] = [
+    "Şifreli mesaj. Bu cihazda açılamıyor.",
+    "Bu mesajı bu cihazdan gönderdin ama metni saklanmamış.",
+    "Bu mesaj bu cihaz için şifrelenmemiş.",
+    "Şifreli mesajın göndereni bilinmiyor.",
+    "Engellediğin bir cihazdan mesaj geldi.",
+    "Bu mesaj çözülemedi.",
+];
+impl Line {
+    /// Ekranda görünecek metin. Kişilerin yazdığı hiçbir zaman çevrilmez.
+    pub fn shown(&self) -> String {
+        if self.call {
+            crate::words::parts(&self.text)
+        } else if SEALED.contains(&self.text.as_str()) {
+            tr(&self.text).into()
+        } else {
+            self.text.clone()
+        }
+    }
 }
 pub enum Update {
     Online,
@@ -529,9 +551,9 @@ enum Media {
 impl Media {
     fn name(&self) -> &'static str {
         match self {
-            Media::Photo(_) => "Fotoğraf",
-            Media::Voice(_) => "Sesli mesaj",
-            Media::File(_) => "Dosya",
+            Media::Photo(_) => tr("Fotoğraf"),
+            Media::Voice(_) => tr("Sesli mesaj"),
+            Media::File(_) => tr("Dosya"),
         }
     }
     fn mime(&self, sealed: bool) -> &'static str {
@@ -1412,7 +1434,7 @@ impl Session {
             state.people_at = None;
         }
         self.emit.emit(if sent {
-            Update::Notice(format!("{who} gruba davet edildi."))
+            Update::Notice(say!("{} gruba davet edildi.", who))
         } else {
             Update::Failed("Davet gönderilemedi.".into())
         });
@@ -1556,7 +1578,7 @@ impl Session {
             if ids(&chat).is_empty() {
                 return match mode {
                     None => Plan::Plain,
-                    _ => Plan::Refuse(format!(
+                    _ => Plan::Refuse(say!(
                         "{} şifreli mesaj alamıyor. Şifresiz yazmak için kilit düğmesinden şifrelemeyi kapat.",
                         self.title(&chat)
                     )),
@@ -1610,8 +1632,9 @@ impl Session {
         for jid in silent {
             if self.told.insert((chat.clone(), jid.clone())) {
                 let who = self.title(&jid);
-                self.emit.emit(Update::Notice(format!(
-                    "{who} bu gruptaki şifreli mesajları okuyamıyor."
+                self.emit.emit(Update::Notice(say!(
+                    "{} bu gruptaki şifreli mesajları okuyamıyor.",
+                    who
                 )));
             }
         }
@@ -1754,7 +1777,7 @@ impl Session {
                 }
                 rows.push(Print {
                     who: if who == me {
-                        "Diğer cihazın".into()
+                        tr("Diğer cihazın").into()
                     } else {
                         self.title(&who)
                     },
@@ -2069,7 +2092,7 @@ impl Session {
                 if self.rooms.get(&room).is_some_and(|r| !r.joined && r.asked) {
                     self.rooms.remove(&room);
                     self.emit
-                        .failed(format!("{room} yanıt vermedi. Grup adresini kontrol et."));
+                        .failed(say!("{} yanıt vermedi. Grup adresini kontrol et.", room));
                 }
             }
             Inner::Ready(_, None, _) => {
@@ -2091,7 +2114,7 @@ impl Session {
                     let Ok((sealed, key)) = omemo::seal_file(&data) else {
                         self.emit.emit(Update::Sent);
                         self.emit
-                            .failed(format!("{} şifrelenemedi, gönderilmedi.", media.name()));
+                            .failed(say!("{} şifrelenemedi, gönderilmedi.", media.name()));
                         return;
                     };
                     (data, secret) = (sealed, Some(key));
@@ -2099,7 +2122,7 @@ impl Session {
                 if data.len() as u64 > max {
                     self.emit.emit(Update::Sent);
                     self.emit
-                        .failed(format!("{} sunucunun boyut sınırını aşıyor.", media.name()));
+                        .failed(say!("{} sunucunun boyut sınırını aşıyor.", media.name()));
                     return;
                 }
                 let request = SlotRequest {
@@ -2149,13 +2172,13 @@ impl Session {
                 None => {
                     self.emit.emit(Update::Sent);
                     self.emit
-                        .failed(format!("{} yüklenemedi. Tekrar dene.", media.name()));
+                        .failed(say!("{} yüklenemedi. Tekrar dene.", media.name()));
                 }
             },
             Inner::Late => {
                 for (chat, (count, text, group)) in std::mem::take(&mut self.late) {
                     let text = if count > 1 {
-                        format!("{count} yeni mesaj · {text}")
+                        say!("{} yeni mesaj · {}", count, text)
                     } else {
                         text
                     };
@@ -2209,7 +2232,7 @@ impl Session {
             Ask::Person(chat) => {
                 if failed {
                     self.emit
-                        .failed(format!("{chat} kaydedilemedi. Tekrar dene."));
+                        .failed(say!("{} kaydedilemedi. Tekrar dene.", chat));
                 }
             }
             Ask::Bookmarks => {
@@ -2338,8 +2361,9 @@ impl Session {
             }
             Ask::Configure(room) => {
                 if failed {
-                    self.emit.failed(format!(
-                        "{room} gizli grup olarak ayarlanamadı. Sunucunun kurallarını kontrol et."
+                    self.emit.failed(say!(
+                        "{} gizli grup olarak ayarlanamadı. Sunucunun kurallarını kontrol et.",
+                        room
                     ));
                 }
                 let setup = self.rooms.get_mut(&room).and_then(|r| r.setup.take());
@@ -2594,7 +2618,7 @@ impl Session {
         msg.id = Some(Id(random()));
         msg.bodies.insert(
             Lang::default(),
-            "Bir mesaj silindi, ama uygulaman silmeyi desteklemiyor.".into(),
+            tr("Bir mesaj silindi, ama uygulaman silmeyi desteklemiyor.").into(),
         );
         let element = |name: &str, ns: &str, key: &str, value: &str| {
             Element::builder(name, ns)
@@ -2640,7 +2664,7 @@ impl Session {
         if !gone.own {
             // Bildirimde silinen metin kalmasın.
             if let Some(late) = self.late.get_mut(&chat) {
-                late.1 = "Bir mesaj silindi".into();
+                late.1 = tr("Bir mesaj silindi").into();
             }
             shared::clear(&chat);
         }
@@ -3031,19 +3055,19 @@ impl Session {
                 }
                 let expelled = state.kept && reason("registration-required");
                 let text = if expelled {
-                    "grubundan çıkarılmışsın. Yeniden girmek için davet iste."
+                    "{} grubundan çıkarılmışsın. Yeniden girmek için davet iste."
                 } else if reason("registration-required") {
-                    "yalnızca üyelere açık. Bir üyeden davet iste."
+                    "{} yalnızca üyelere açık. Bir üyeden davet iste."
                 } else if reason("not-authorized") {
-                    "parola istiyor. Turna parolalı grupları desteklemiyor."
+                    "{} parola istiyor. Turna parolalı grupları desteklemiyor."
                 } else if reason("forbidden") {
-                    "seni engellemiş."
+                    "{} seni engellemiş."
                 } else {
-                    "katılma isteğini kabul etmedi."
+                    "{} katılma isteğini kabul etmedi."
                 };
                 self.rooms.remove(&room);
                 self.emit.emit(Update::Joined(id.clone(), false, false));
-                self.emit.failed(format!("{id} {text}"));
+                self.emit.failed(crate::words::fill(text, &[&id]));
                 if expelled {
                     self.expelled(&room).await;
                 }
@@ -3061,7 +3085,7 @@ impl Session {
                 self.rooms.remove(&room);
                 self.emit.emit(Update::Joined(id.clone(), false, false));
                 self.emit
-                    .failed(format!("{id} grubundan çıkarıldın veya grup kapandı."));
+                    .failed(say!("{} grubundan çıkarıldın veya grup kapandı.", id));
                 let gone = [Status::RemovalFromRoom, Status::Banned];
                 if gone.iter().any(|s| user.status.contains(s)) {
                     self.expelled(&room).await;
@@ -3188,7 +3212,7 @@ impl Session {
         shared::notify(
             &id,
             &self.title(&id),
-            &format!("{} seni gruba davet etti.", self.title(&by)),
+            &say!("{} seni gruba davet etti.", self.title(&by)),
             true,
         );
         self.emit.emit(Update::Invited(id, by));
@@ -3212,7 +3236,7 @@ impl Session {
             if about.starts_with(about::SIDE) || self.unreachable(&bare, &about) {
                 return;
             }
-            self.emit.failed(format!("{id} adresine iletilemedi."));
+            self.emit.failed(say!("{} adresine iletilemedi.", id));
             return;
         }
         if !group && !own && stored.is_none() {
@@ -3285,7 +3309,7 @@ impl Session {
                 .or_else(|| room.jids.get(&nick).cloned());
             sender = nick;
         } else if let Some(nick) = nick.filter(|_| self.rooms.contains_key(&bare)) {
-            sender = format!("{nick} · yalnızca sana");
+            sender = say!("{} · yalnızca sana", nick);
         }
         let retract = msg.payloads.iter().find(|p| p.is("retract", RETRACT));
         if let Some(target) = retract.and_then(|p| p.attr("id")) {
@@ -3392,7 +3416,7 @@ impl Session {
     }
 }
 fn seal(msg: &mut Message, sealed: xml::Encrypted) {
-    msg.bodies.insert(Lang::default(), FALLBACK.into());
+    msg.bodies.insert(Lang::default(), tr(FALLBACK).into());
     msg.payloads.push(sealed.into());
     let scheme = ExplicitMessageEncryption {
         namespace: ns::LEGACY_OMEMO.into(),

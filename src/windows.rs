@@ -1,4 +1,5 @@
 //! Windows bildirimi, görsel seçimi, ses ve tek kopya çalışma.
+use crate::words::tr;
 use crate::{
     call::{Mixer, Rate},
     lens::{Frame, HIGH, Lens, PACE, Plane, WIDE},
@@ -52,6 +53,10 @@ const ID: &str = "dev.padros.turna";
 /// Ekranda duran bildirimler. Tıklama haberi için nesnenin yaşaması gerekir.
 static TOASTS: Mutex<VecDeque<(String, ToastNotification)>> = Mutex::new(VecDeque::new());
 
+/// Cihazın dili, ör. "tr-TR".
+pub fn language() -> String {
+    sys_locale::get_locale().unwrap_or_default()
+}
 pub fn notify(chat: &str, title: &str, body: &str, _group: bool) {
     if cfg!(any(test, feature = "preview")) {
         return;
@@ -100,13 +105,15 @@ fn toast_xml(title: &str, body: &str) -> String {
 /// Gelen arama. Windows bu türü yanıtlanana kadar ekranda tutar ve zil çalar.
 fn ring_xml(title: &str, video: bool) -> String {
     format!(
-        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions><action content=\"Yanıtla\" arguments=\"answer\"/><action content=\"Reddet\" arguments=\"reject\"/></actions><audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/></toast>",
+        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions><action content=\"{}\" arguments=\"answer\"/><action content=\"{}\" arguments=\"reject\"/></actions><audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/></toast>",
         plain(title),
         if video {
-            "Görüntülü arıyor"
+            tr("Görüntülü arıyor")
         } else {
-            "Seni arıyor"
-        }
+            tr("Seni arıyor")
+        },
+        plain(tr("Aramayı yanıtla")),
+        plain(tr("Reddet"))
     )
 }
 /// Süren zilin numarası ve bildirimi. Numara, geç görünen eski bildirimi ayırır.
@@ -484,8 +491,8 @@ fn allowed(name: &str) -> String {
 pub fn pick(_: &crate::update::Platform) {
     std::thread::spawn(|| {
         let picked = rfd::FileDialog::new()
-            .set_title("Fotoğraf seç")
-            .add_filter("Görseller", &["jpg", "jpeg", "png", "webp", "gif"])
+            .set_title(tr("Fotoğraf seç"))
+            .add_filter(tr("Görseller"), &["jpg", "jpeg", "png", "webp", "gif"])
             .pick_file();
         if let Some(path) = picked {
             signal(Signal::Photo(
@@ -496,7 +503,7 @@ pub fn pick(_: &crate::update::Platform) {
 }
 pub fn pick_file(_: &crate::update::Platform) {
     std::thread::spawn(|| {
-        let title = "Dosya veya video seç";
+        let title = tr("Dosya veya video seç");
         if let Some(path) = rfd::FileDialog::new().set_title(title).pick_file() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             let file = std::fs::File::open(&path).ok();

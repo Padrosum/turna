@@ -29,6 +29,7 @@ bytes="1"
 unsafe-libopus="=0.2.0"
 slint={version="=1.19.1",default-features=false,features=["std","compat-1-2","renderer-software"]}
 [target.'cfg(not(target_os="android"))'.dependencies]
+sys-locale="0.3"
 sonora="=0.3.0"
 openh264="=0.9.11"
 [target.'cfg(target_os="linux")'.dependencies]

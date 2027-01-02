@@ -1,4 +1,5 @@
 //! Linux bildirimi, görsel seçimi, ses ve tek kopya çalışma.
+use crate::words::tr;
 use crate::{
     call::Mixer,
     lens::{Frame, HIGH, Lens, PACE, Plane, WIDE},
@@ -17,6 +18,10 @@ use std::{
     },
 };
 
+/// Cihazın dili, ör. "tr-TR".
+pub fn language() -> String {
+    sys_locale::get_locale().unwrap_or_default()
+}
 pub fn notify(chat: &str, title: &str, body: &str, _group: bool) {
     if cfg!(any(test, feature = "preview")) {
         return;
@@ -28,7 +33,8 @@ pub fn notify(chat: &str, title: &str, body: &str, _group: bool) {
         .replace('>', "&gt;");
     let mut cmd = Command::new("timeout");
     cmd.args(["120", "notify-send", "--app-name=Turna", "--icon=turna"])
-        .args(["--category=im.received", "--action=default=Aç"])
+        .args(["--category=im.received"])
+        .arg(format!("--action=default={}", tr("Aç")))
         .args(["--hint=string:desktop-entry:dev.padros.turna", "--"])
         .args([title, &body]);
     let chat = chat.to_owned();
@@ -60,10 +66,11 @@ pub fn save(_: &crate::update::Platform, name: &str, data: &[u8]) -> Option<Stri
 }
 pub fn pick(_: &crate::update::Platform) {
     std::thread::spawn(|| {
-        let filter = "Görseller | *.jpg *.jpeg *.png *.webp *.gif *.JPG *.JPEG *.PNG";
+        let filter =
+            tr("Görseller").to_owned() + " | *.jpg *.jpeg *.png *.webp *.gif *.JPG *.JPEG *.PNG";
         let filter = format!("--file-filter={filter}");
         let kinds = "image/jpeg image/png image/webp";
-        let result = match choose("Fotoğraf seç", &[&filter], &[kinds]) {
+        let result = match choose(tr("Fotoğraf seç"), &[&filter], &[kinds]) {
             Ok(Some(path)) => {
                 read(path.as_ref()).ok_or("Fotoğraf okunamadı. En çok 64 MB'lık bir görsel seç.")
             }
@@ -75,7 +82,7 @@ pub fn pick(_: &crate::update::Platform) {
 }
 pub fn pick_file(_: &crate::update::Platform) {
     std::thread::spawn(|| {
-        let result = match choose("Dosya veya video seç", &[], &[]) {
+        let result = match choose(tr("Dosya veya video seç"), &[], &[]) {
             Ok(Some(path)) => {
                 let name = std::path::Path::new(&path).file_name();
                 let name = name.map(|n| n.to_string_lossy().into_owned());
@@ -159,7 +166,8 @@ fn pacat(mode: &str) -> Command {
     let mut cmd = Command::new("pacat");
     cmd.args([mode, "--raw", "--format=s16le", "--rate=48000"])
         .args(["--channels=1", "--latency-msec=30", "--client-name=Turna"])
-        .args(["--stream-name=Sesli arama", "--property=media.role=phone"])
+        .arg(format!("--stream-name={}", tr("Sesli arama")))
+        .arg("--property=media.role=phone")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -317,15 +325,17 @@ pub fn ring(chat: &str, title: &str, video: bool) {
     let mut cmd = Command::new("timeout");
     cmd.args(["70", "notify-send", "--app-name=Turna", "--icon=turna"])
         .args(["--category=call.incoming", "--urgency=critical"])
-        .args(["--print-id", "--action=answer=Yanıtla"])
-        .args(["--action=reject=Reddet", "--action=default=Aç"])
+        .arg("--print-id")
+        .arg(format!("--action=answer={}", tr("Aramayı yanıtla")))
+        .arg(format!("--action=reject={}", tr("Reddet")))
+        .arg(format!("--action=default={}", tr("Aç")))
         .args(["--hint=string:desktop-entry:dev.padros.turna", "--"])
         .args([
             title,
             if video {
-                "Görüntülü arıyor"
+                tr("Görüntülü arıyor")
             } else {
-                "Seni arıyor"
+                tr("Seni arıyor")
             },
         ])
         .stdout(Stdio::piped())

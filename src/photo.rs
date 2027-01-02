@@ -1,3 +1,4 @@
+use crate::words::tr;
 use image::{
     DynamicImage, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
@@ -114,10 +115,10 @@ pub fn kind(link: &str) -> Kind {
 /// Sohbet listesinde ve bildirimde bağlantının yerine yazılan ad.
 pub fn label(link: &str) -> &'static str {
     match kind(link) {
-        Kind::Photo => "Fotoğraf",
-        Kind::Voice => "Sesli mesaj",
+        Kind::Photo => tr("Fotoğraf"),
+        Kind::Voice => tr("Sesli mesaj"),
         Kind::File if opens(link).is_some_and(|m| m.starts_with("video/")) => "Video",
-        Kind::File => "Dosya",
+        Kind::File => tr("Dosya"),
     }
 }
 /// Dokununca başka uygulamada açılabilecek türler. Program, betik ve web sayfası

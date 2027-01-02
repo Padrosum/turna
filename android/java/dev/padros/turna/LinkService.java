@@ -30,6 +30,8 @@ public final class LinkService extends Service {
 
     private native void bind();
     private native void unbind();
+    /** Metnin seçili dildeki karşılığı, src/words.rs. */
+    private static native String word(String turkish);
     /** Bağlantı yoksa kayıtlı hesapla kurar. Kayıtlı hesap yoksa false. */
     private native boolean resume();
     private native void hang();
@@ -39,32 +41,32 @@ public final class LinkService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        bind();
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(
-                LINK, "Bağlantı", NotificationManager.IMPORTANCE_MIN));
+                LINK, word("Bağlantı"), NotificationManager.IMPORTANCE_MIN));
         manager.createNotificationChannel(new NotificationChannel(
-                CHATS, "Mesajlar", NotificationManager.IMPORTANCE_HIGH));
+                CHATS, word("Mesajlar"), NotificationManager.IMPORTANCE_HIGH));
         manager.createNotificationChannel(new NotificationChannel(
-                GROUPS, "Grup mesajları", NotificationManager.IMPORTANCE_DEFAULT));
+                GROUPS, word("Grup mesajları"), NotificationManager.IMPORTANCE_DEFAULT));
         NotificationChannel calls = new NotificationChannel(
-                CALLS, "Gelen aramalar", NotificationManager.IMPORTANCE_HIGH);
+                CALLS, word("Gelen aramalar"), NotificationManager.IMPORTANCE_HIGH);
         calls.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
         calls.enableVibration(true);
         calls.setVibrationPattern(new long[] {0, 800, 1000, 800, 1000});
         manager.createNotificationChannel(calls);
-        bind();
     }
     /** Kalıcı bildirim. Mikrofon ve kamera türü yalnız kullanılırken açıktır. */
     private void front() {
         int use = (mic != null ? MIC : 0) | (lens != null ? CAMERA : 0);
         Notification.Builder ongoing = new Notification.Builder(this, LINK)
                 .setSmallIcon(R.drawable.notify)
-                .setContentTitle(talking ? "Arama sürüyor" : "Turna mesajlarını bekliyor")
+                .setContentTitle(talking ? word("Arama sürüyor") : word("Turna mesajlarını bekliyor"))
                 .setContentIntent(launch(""))
                 .setOngoing(true);
-        if (talking) ongoing.addAction(new Notification.Action.Builder(null, "Aramayı bitir", hangIntent()).build());
+        if (talking) ongoing.addAction(new Notification.Action.Builder(null, word("Aramayı bitir"), hangIntent()).build());
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(1, ongoing.build(), SPECIAL | use);
         } else if (Build.VERSION.SDK_INT >= 30) {
@@ -129,7 +131,7 @@ public final class LinkService extends Service {
                 .setSmallIcon(R.drawable.notify)
                 .setColor(0xff103e40)
                 .setContentTitle(title)
-                .setContentText(video ? "Görüntülü arama" : "Sesli arama")
+                .setContentText(video ? word("Görüntülü arama") : word("Sesli arama"))
                 .setCategory(Notification.CATEGORY_CALL)
                 .setContentIntent(launch(chat))
                 .setFullScreenIntent(launch(chat), true)
@@ -138,8 +140,8 @@ public final class LinkService extends Service {
             call.setStyle(Notification.CallStyle.forIncomingCall(
                     new Person.Builder().setName(title).setImportant(true).build(), hangIntent(), yes));
         } else {
-            call.addAction(new Notification.Action.Builder(null, "Reddet", hangIntent()).build());
-            call.addAction(new Notification.Action.Builder(null, "Yanıtla", yes).build());
+            call.addAction(new Notification.Action.Builder(null, word("Reddet"), hangIntent()).build());
+            call.addAction(new Notification.Action.Builder(null, word("Aramayı yanıtla"), yes).build());
         }
         Notification built = call.build();
         built.flags |= Notification.FLAG_INSISTENT; // Yanıtlanana kadar çalar.

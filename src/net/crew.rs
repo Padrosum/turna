@@ -1,5 +1,6 @@
 //! Grup yönetimi: üyeler, yetkiler ve grubun adı.
 use super::*;
+use crate::words::say;
 use tokio_xmpp::parsers::muc::user::Affiliation;
 
 const RANKS: [&str; 4] = ["none", "member", "admin", "owner"];
@@ -154,10 +155,10 @@ impl Session {
         }
         self.show_crew(&room);
         self.emit.emit(Update::Notice(match rank {
-            0 => format!("{name} gruptan çıkarıldı."),
-            1 => format!("{name} artık yönetici değil."),
-            2 => format!("{name} artık yönetici."),
-            _ => format!("{name} artık kurucu."),
+            0 => say!("{} gruptan çıkarıldı.", name),
+            1 => say!("{} artık yönetici değil.", name),
+            2 => say!("{} artık yönetici.", name),
+            _ => say!("{} artık kurucu.", name),
         }));
     }
     /// Ad, grubun diğer ayarları korunarak değiştirilir. Önce şimdiki ayarlar alınır.

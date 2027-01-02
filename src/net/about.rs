@@ -1,5 +1,6 @@
 //! Var olan bir mesaja bağlı olanlar: yanıt, düzenleme, tepki, iletildi, okundu ve yazıyor.
 use super::*;
+use crate::words::tr;
 
 pub(super) const REPLY: &str = "urn:xmpp:reply:0";
 pub(super) const MARKERS: &str = "urn:xmpp:chat-markers:0";
@@ -410,21 +411,21 @@ impl Session {
         let target = seen.find(|s| !id.is_empty() && (s.archive == id || s.stanza == id));
         let Some(s) = target else {
             let said = if said.is_empty() {
-                "Eski bir mesaj".into()
+                tr("Eski bir mesaj").into()
             } else {
                 short(&said)
             };
             return Some((String::new(), said));
         };
         let who = if s.own {
-            "Sen".into()
+            tr("Sen").into()
         } else if s.sender.is_empty() {
             self.title(&a.chat)
         } else {
             s.sender.clone()
         };
         let text = if s.gone {
-            "Silinen mesaj".into()
+            tr("Silinen mesaj").into()
         } else {
             short(&s.now())
         };

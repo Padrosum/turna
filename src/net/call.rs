@@ -11,6 +11,7 @@ use crate::call::{self, Do, Mixer, Said, Tone};
 use crate::lens::{Coded, Lens};
 #[cfg(not(test))]
 use crate::system;
+use crate::words::say;
 use std::{sync::Arc, time::Instant as Clock};
 use webrtc::ice_transport::ice_server::RTCIceServer;
 
@@ -457,7 +458,7 @@ impl Session {
                 }
                 if !media("audio") {
                     self.signal(chat.clone().into(), note("reject", &sid)).await;
-                    self.emit.failed(format!(
+                    self.emit.failed(say!(
                         "{} sesi olmayan bir arama başlattı, Turna bunu açamıyor.",
                         self.title(&id)
                     ));
@@ -552,8 +553,12 @@ impl Session {
                     .children()
                     .any(|r| r.name() == "reason" && r.children().any(|b| b.name() == "busy"));
                 let who = self.title(&chat.to_string());
-                let why = if busy { "meşgul" } else { "aramayı reddetti" };
-                self.finish("Reddedilen sesli arama", Some(&format!("{who} {why}.")));
+                let why = if busy {
+                    say!("{} meşgul.", who)
+                } else {
+                    say!("{} aramayı reddetti.", who)
+                };
+                self.finish("Reddedilen sesli arama", Some(&why));
             }
             "retract" | "finish" => match self.calls.now.as_ref().unwrap().stage {
                 Stage::Incoming => self.finish(MISS, None),
@@ -571,7 +576,7 @@ impl Session {
             return id.starts_with("jm-");
         };
         if self.current(sid).is_some_and(|c| c.peer == *chat && c.out) {
-            let why = format!("{} aranamadı.", self.title(&chat.to_string()));
+            let why = say!("{} aranamadı.", self.title(&chat.to_string()));
             self.finish("Yanıtlanmayan sesli arama", Some(&why));
         }
         true
@@ -717,7 +722,7 @@ impl Session {
             (Check::Servers, _) => self.relays(sid, None),
             (Check::Answer, Stage::Calling | Stage::Ringing) => {
                 let peer = call.peer.clone();
-                let why = format!("{} yanıt vermedi.", self.title(&peer.to_string()));
+                let why = say!("{} yanıt vermedi.", self.title(&peer.to_string()));
                 self.finish("Yanıtlanmayan sesli arama", Some(&why));
                 self.signal(peer.into(), note("retract", &sid)).await;
             }

@@ -6773,6 +6773,7 @@ dependencies = [
  "serde_json",
  "slint",
  "sonora",
+ "sys-locale",
  "tempfile",
  "tokio",
  "tokio-xmpp",

@@ -18,16 +18,40 @@ mod system;
 mod talk;
 mod update;
 mod voice;
+mod words;
 use net::{Cmd, Line, Update, address};
 use photo::Pixels;
 use shared::Signal;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc::Receiver};
-slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Mate, Match, Spot, Member, Entry, Reaction, Tray, Spliced, Theme, Guest, Key, Ours} from "src/app.slint";}
+use words::{say, tr};
+slint::slint! {#[edition = "1.19"] export {Turna, Peer, Friend, Mate, Match, Spot, Member, Entry, Reaction, Tray, Spliced, Theme, Lang, Guest, Key, Ours} from "src/app.slint";}
 
 /// Bellekte tutulan en çok fotoğraf ve ses. Eskisi yeniden istenince indirilir.
 const PHOTOS: usize = 16;
 
+thread_local! {
+    /// Dil değişince metinleri yeniden sorduran işler: pencere ve tepsi.
+    static SPOKEN: RefCell<Vec<Box<dyn Fn()>>> = RefCell::default();
+}
+/// Bileşenin metinlerini sözlüğe bağlar.
+macro_rules! speak {
+    ($w:expr) => {{
+        let lang = $w.global::<Lang>();
+        lang.on_look(|text, _| tr(&text).into());
+        lang.on_put(|text, value, _| words::fill(&text, &[&value]).into());
+        lang.set_turn(1);
+        let weak = $w.as_weak();
+        SPOKEN.with_borrow_mut(|all| {
+            all.push(Box::new(move || {
+                if let Some(w) = weak.upgrade() {
+                    let lang = w.global::<Lang>();
+                    lang.set_turn(lang.get_turn() + 1);
+                }
+            }))
+        });
+    }};
+}
 #[derive(Default)]
 struct Chat {
     id: String,
@@ -83,7 +107,7 @@ impl Chat {
         if let Some(typers) = self.typers() {
             typers
         } else if self.group && self.joined {
-            format!("{} kişi · {}", self.members, self.id)
+            format!("{} · {}", words::count(self.members, "{} kişi"), self.id)
         } else if let Some(state) = self.state() {
             format!("{state} · {}", self.id)
         } else {
@@ -97,18 +121,18 @@ impl Chat {
             .last()
             .map(|m| {
                 let who = if m.own {
-                    "Sen · ".to_owned()
+                    format!("{} · ", tr("Sen"))
                 } else if m.sender.is_empty() {
                     String::new()
                 } else {
                     format!("{}: ", m.sender)
                 };
                 let text = if m.gone {
-                    "Mesaj silindi"
+                    tr("Mesaj silindi").to_owned()
                 } else if m.link.is_empty() {
-                    m.text.lines().next().unwrap_or_default()
+                    m.shown().lines().next().unwrap_or_default().to_owned()
                 } else {
-                    photo::label(&m.link)
+                    photo::label(&m.link).to_owned()
                 };
                 format!("{who}{text}")
             })
@@ -173,6 +197,8 @@ struct Look {
     scale: f32,
     /// Yazdığımız ve okuduğumuz karşı tarafa bildirilsin.
     telling: bool,
+    /// Dil: 0 cihazın dili, 1 Türkçe, 2 İngilizce. Hiç seçilmediyse boş.
+    tongue: Option<i32>,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -181,6 +207,7 @@ impl Default for Look {
             accent: 0,
             scale: 1.,
             telling: true,
+            tongue: None,
         }
     }
 }
@@ -191,6 +218,28 @@ impl Look {
             serde_json::from_slice(&std::fs::read(file).ok()?).ok()
         };
         read().unwrap_or_default()
+    }
+    /// Dil seçimi gelmeden önce kuranlar Türkçe kalır, yeni kurulum cihazın diline uyar.
+    fn speak(&mut self, platform: &update::Platform) -> i32 {
+        let old = || {
+            let files = std::fs::read_dir(session::dir(platform)?).ok()?;
+            let ours = |name: &str| {
+                name == "look.json"
+                    || name == "session.v1"
+                    || name.ends_with(".omemo")
+                    || name.ends_with(".db")
+            };
+            files
+                .flatten()
+                .find(|f| ours(&f.file_name().to_string_lossy()))
+        };
+        let choice = self.tongue.unwrap_or_else(|| old().is_some() as i32);
+        if self.tongue.is_none() {
+            self.tongue = Some(choice);
+            self.save(platform);
+        }
+        words::choose(choice, &system::language());
+        choice
     }
     fn save(&self, platform: &update::Platform) {
         let write = || -> Option<()> {
@@ -335,16 +384,16 @@ impl State {
             uid: m.uid,
             gone: m.gone,
             body: if m.gone {
-                "Bu mesaj silindi".into()
+                tr("Bu mesaj silindi").into()
             } else {
-                m.text.as_str().into()
+                m.shown().into()
             },
             emoji: only_emoji(&m.text),
             own: m.own,
             time: [
-                (secure && !m.secure).then_some("şifresiz"),
+                (secure && !m.secure).then_some(tr("şifresiz")),
                 Some(m.time.as_str()),
-                (m.edited && !m.gone).then_some("düzenlendi"),
+                (m.edited && !m.gone).then_some(tr("düzenlendi")),
             ]
             .into_iter()
             .flatten()
@@ -389,19 +438,19 @@ impl State {
                 _ => Image::default(),
             },
             status: match shot {
-                None if kind == Some(photo::Kind::Voice) => "Sesli mesaj".into(),
-                None if kind == Some(photo::Kind::File) => "İndir".into(),
+                None if kind == Some(photo::Kind::Voice) => tr("Sesli mesaj").into(),
+                None if kind == Some(photo::Kind::File) => tr("İndir").into(),
                 Some((_, Shot::Saved(_))) if photo::opens(&photo::name(&m.link)).is_some() => {
-                    "İndirildi · Aç".into()
+                    tr("İndirildi · Aç").into()
                 }
-                Some((_, Shot::Saved(_))) => "İndirilenler klasöründe".into(),
-                None => "Fotoğrafı göster".into(),
-                Some((_, Shot::Loading)) => "Yükleniyor…".into(),
-                Some((_, Shot::Failed)) => "Alınamadı. Tekrar dene".into(),
+                Some((_, Shot::Saved(_))) => tr("İndirilenler klasöründe").into(),
+                None => tr("Fotoğrafı göster").into(),
+                Some((_, Shot::Loading)) => tr("Yükleniyor…").into(),
+                Some((_, Shot::Failed)) => tr("Alınamadı. Tekrar dene").into(),
                 Some((_, Shot::Ready(_))) => "".into(),
                 Some((_, Shot::Sound(data))) => match voice::length(data) {
                     Some(ms) => voice::clock(ms).into(),
-                    None => "Sesli mesaj".into(),
+                    None => tr("Sesli mesaj").into(),
                 },
             },
         }
@@ -448,7 +497,11 @@ impl State {
             for (line, m) in lines.iter_mut().zip(&c.lines).rev() {
                 if m.own && !m.gone && m.tick > best {
                     best = m.tick;
-                    let state = if best == 2 { "Okundu" } else { "İletildi" };
+                    let state = if best == 2 {
+                        tr("Okundu")
+                    } else {
+                        tr("İletildi")
+                    };
                     line.time = format!("{} · {state}", line.time).into();
                 }
             }
@@ -795,7 +848,7 @@ impl State {
                 self.line(Line {
                     uid: -1,
                     chat: id,
-                    text: format!("{by} seni bu gruba davet etti."),
+                    text: say!("{} seni bu gruba davet etti.", by),
                     unread: true,
                     // Davet sunucu bilgisidir, şifresiz mesaj gibi işaretlenmez.
                     secure: true,
@@ -979,6 +1032,10 @@ pub fn run(platform: update::Platform) {
     }
     let w = Turna::new().unwrap();
     color_emoji();
+    let mut look = Look::load(&platform);
+    let tongue = look.speak(&platform);
+    w.global::<Lang>().set_choice(tongue);
+    speak!(w);
     #[cfg(not(target_os = "android"))]
     w.global::<Theme>().set_emoji(
         if cfg!(windows) {
@@ -1005,7 +1062,6 @@ pub fn run(platform: update::Platform) {
         w.set_account(state.account.as_str().into());
         state.refresh(&w);
     }
-    let look = Look::load(&platform);
     w.set_scale_step(if look.scale < 1. {
         0
     } else if look.scale < 1.1 {
@@ -1024,6 +1080,7 @@ pub fn run(platform: update::Platform) {
     }
     let weak = w.as_weak();
     let context = platform.clone();
+    let spoken = std::cell::Cell::new(words::english());
     w.on_look_changed(move || {
         let w = weak.unwrap();
         let theme = w.global::<Theme>();
@@ -1032,8 +1089,14 @@ pub fn run(platform: update::Platform) {
             accent: theme.get_accent(),
             scale: theme.get_scale(),
             telling: w.get_telling(),
+            tongue: Some(w.global::<Lang>().get_choice()),
         };
         look.save(&context);
+        words::choose(look.tongue.unwrap_or(0), &system::language());
+        if words::english() != spoken.replace(words::english()) {
+            SPOKEN.with_borrow(|all| all.iter().for_each(|f| f()));
+            shared::signal(Signal::Spoken);
+        }
     });
     let (store, storage_events, worker) = session::worker(platform.clone());
     let shutdown = store.clone();
@@ -1113,7 +1176,7 @@ pub fn run(platform: update::Platform) {
     w.on_browse(move |url| {
         if !system::browse(&context, &url) {
             ui().0
-                .set_info(format!("Tarayıcı açılamadı. Adres: {url}").into());
+                .set_info(say!("Tarayıcı açılamadı. Adres: {}", url).into());
         }
     });
     let ui = callback();
@@ -1506,6 +1569,12 @@ pub fn run(platform: update::Platform) {
         }
         for signal in shared::signals() {
             match signal {
+                Signal::Spoken => {
+                    if !w.get_checking() && !w.get_installed() && w.get_apk().is_empty() {
+                        w.set_release_text(update::idle().into());
+                    }
+                    dirty = true;
+                }
                 Signal::Open(id) => {
                     #[cfg(not(target_os = "android"))]
                     show(&w);
@@ -1705,8 +1774,8 @@ fn desktop(w: &Turna) -> Result<(), slint::PlatformError> {
             if !told.replace(true) {
                 system::notify(
                     "",
-                    "Turna arka planda açık",
-                    "Mesajların gelmeye devam eder. Kapatmak için tepsi menüsünü veya listedeki Kapat düğmesini kullan.",
+                    tr("Turna arka planda açık"),
+                    tr("Mesajların gelmeye devam eder. Kapatmak için tepsi menüsünü veya listedeki Kapat düğmesini kullan."),
                     false,
                 );
             }
@@ -1714,6 +1783,7 @@ fn desktop(w: &Turna) -> Result<(), slint::PlatformError> {
         slint::CloseRequestResponse::HideWindow
     });
     let tray = Tray::new()?;
+    speak!(tray);
     tray.on_open(|| shared::signal(Signal::Open(String::new())));
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
@@ -1723,6 +1793,11 @@ fn desktop(w: &Turna) -> Result<(), slint::PlatformError> {
     }
     w.show()?;
     slint::run_event_loop_until_quit()
+}
+/// Servis ekrandan önce başlarsa dili o yükler.
+#[cfg(target_os = "android")]
+fn speak(platform: &update::Platform) {
+    Look::load(platform).speak(platform);
 }
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -1739,6 +1814,34 @@ fn android_main(app: slint::android::AndroidApp) {
     .unwrap();
     run(context);
 }
+/// Örnek yazışmaların İngilizcesi, yalnız ekran görüntüsü için.
+#[cfg(feature = "preview")]
+fn sample(text: &str) -> &str {
+    if !words::english() {
+        return text;
+    }
+    match text {
+        "Göl kenarında buluşalım mı?" => "Shall we meet by the lake?",
+        "Olur, gün batımından önce orada olurum. 🌅" => {
+            "Sure, I'll be there before sunset. 🌅"
+        }
+        "Harika! Fotoğraf makineni de getir, geçen hafta burada turnalar vardı." => {
+            "Great! Bring your camera too, there were cranes here last week."
+        }
+        "Fotoğrafları gönderdim." => "I sent the photos.",
+        "Yarın görüşürüz!" => "See you tomorrow!",
+        "Kuş gözlemi" => "Birdwatching",
+        "Sabah sazlıkta kimler var?" => "Who's at the reeds this morning?",
+        "Ben altıda oradayım." => "I'll be there at six.",
+        "Hafta sonu gezisi" => "Weekend trip",
+        "Ada Yılmaz" => "Ada Miller",
+        "Diğer cihazın" => "Your other device",
+        "Deniz" => "Alex",
+        "Defne" => "Daphne",
+        "Efe" => "Ethan",
+        _ => text,
+    }
+}
 #[cfg(feature = "preview")]
 fn preview(w: &Turna, s: &mut State) {
     let Ok(mode) = std::env::var("TURNA_PREVIEW") else {
@@ -1751,8 +1854,8 @@ fn preview(w: &Turna, s: &mut State) {
             uid: clock.get().timestamp_subsec_millis() as i32 + 1,
             gone: text.is_empty(),
             chat: chat.into(),
-            sender: sender.into(),
-            text: text.into(),
+            sender: sample(sender).into(),
+            text: sample(text).into(),
             link: photo::link(text, false).unwrap_or_default(),
             own,
             unread: !own,
@@ -1773,7 +1876,7 @@ fn preview(w: &Turna, s: &mut State) {
             ("ada", "Ada Yılmaz", "Göl kenarında buluşalım mı?"),
         ] {
             let jid = format!("{id}@example.org");
-            s.update(w, Update::Contact(jid.clone(), name.into(), false));
+            s.update(w, Update::Contact(jid.clone(), sample(name).into(), false));
             s.update(w, line(&jid, "", msg, false));
         }
         let ada = "ada@example.org";
@@ -1793,7 +1896,7 @@ fn preview(w: &Turna, s: &mut State) {
         let photo = "https://example.org/turna.jpg";
         s.update(
             w,
-            Update::Group(room.into(), Some("Kuş gözlemi".into()), Some(4)),
+            Update::Group(room.into(), Some(sample("Kuş gözlemi").into()), Some(4)),
         );
         s.update(w, Update::Joined(room.into(), true, false));
         s.update(w, line(room, "Efe", "Sabah sazlıkta kimler var?", false));
@@ -1895,7 +1998,10 @@ fn preview(w: &Turna, s: &mut State) {
             let n = lines.len();
             lines[n - 2].reactions = vec![("👍".into(), 1), ("❤️".into(), 2)];
             lines[n - 2].mine = "❤️".into();
-            lines[1].quote = Some(("Ada Yılmaz".into(), "Göl kenarında buluşalım mı?".into()));
+            lines[1].quote = Some((
+                sample("Ada Yılmaz").into(),
+                "Göl kenarında buluşalım mı?".into(),
+            ));
             lines[1].edited = true;
             lines[1].tick = 2;
             lines[n - 1].tick = 1;
@@ -1916,7 +2022,7 @@ fn preview(w: &Turna, s: &mut State) {
         if mode.contains("people") {
             for (id, name) in [("can", "Can"), ("zeynep", "Zeynep Ağabeyoğlu")] {
                 let id = format!("{id}@example.org");
-                s.update(w, Update::Contact(id, name.into(), name == "Can"));
+                s.update(w, Update::Contact(id, sample(name).into(), name == "Can"));
             }
             s.update(w, Update::Presence(ada.into(), 3));
             s.update(w, Update::Presence("efe@example.org".into(), 2));
@@ -1988,7 +2094,7 @@ fn preview(w: &Turna, s: &mut State) {
             };
             s.call = Some(net::Ring {
                 chat: ada.into(),
-                title: "Ada Yılmaz".into(),
+                title: sample("Ada Yılmaz").into(),
                 stage,
                 since: secs.and_then(|s| {
                     std::time::Instant::now().checked_sub(std::time::Duration::from_secs(s))
@@ -2067,12 +2173,12 @@ fn preview(w: &Turna, s: &mut State) {
         s.show_person(w);
         s.guests = vec![ada.into(), "can@example.org".into()];
         s.show_guests(w);
-        w.set_group_name("Hafta sonu gezisi".into());
+        w.set_group_name(sample("Hafta sonu gezisi").into());
         w.set_own_print(omemo::pretty(&"5f3a91c2".repeat(8)).into());
         w.set_keys(model(
             [("Ada Yılmaz", 2), ("Ada Yılmaz", 3), ("Diğer cihazın", 1)]
                 .map(|(who, state)| Key {
-                    who: who.into(),
+                    who: sample(who).into(),
                     text: omemo::pretty(&"07be44d1".repeat(8)).into(),
                     id: "x".into(),
                     state,
@@ -2143,11 +2249,42 @@ mod tests {
     }
 
     #[test]
+    fn people_are_not_translated() {
+        words::choose(2, "");
+        let line = |text: &str, call| Line {
+            text: text.into(),
+            call,
+            ..Default::default()
+        };
+        assert_eq!(line("Geri", false).shown(), "Geri");
+        assert_eq!(
+            line("Sesli arama · 3:12", false).shown(),
+            "Sesli arama · 3:12"
+        );
+        assert_eq!(
+            line("Cevapsız sesli arama", true).shown(),
+            "Missed voice call"
+        );
+        assert_eq!(
+            line("Bu mesaj çözülemedi.", false).shown(),
+            "This message couldn't be decrypted."
+        );
+    }
+    #[test]
     fn copies_messages() {
         let pane = Rc::new(RefCell::new(None));
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Bench(window, pane.clone()))).unwrap();
         let w = Turna::new().unwrap();
+        speak!(w);
+        // Dil açıkken değişince pencere metinleri yeniden sorar.
+        let back = || w.global::<Lang>().invoke_t("Geri".into());
+        assert_eq!(back(), "Geri");
+        words::choose(2, "");
+        SPOKEN.with_borrow(|all| all.iter().for_each(|f| f()));
+        assert_eq!(back(), "Back");
+        words::choose(1, "");
+        SPOKEN.with_borrow(|all| all.iter().for_each(|f| f()));
         w.show().unwrap();
         w.set_online(true);
         w.set_active("ada@example.org".into());

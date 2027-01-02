@@ -1,4 +1,5 @@
 //! Yanıtlama, düzenleme ve "yazıyor" bilgisinin arayüz tarafı.
+use crate::words::{say, tr};
 use crate::{
     State, Turna,
     net::{Cmd, address},
@@ -104,9 +105,9 @@ impl State {
         };
         w.set_about_text(text.into());
         w.set_about_title(if edit {
-            "Mesajı düzenle".into()
+            tr("Mesajı düzenle").into()
         } else {
-            format!("Yanıt: {who}").into()
+            say!("Yanıt: {}", who).into()
         });
         w.set_info("".into());
         w.set_about_edit(edit);
@@ -133,9 +134,9 @@ impl crate::Chat {
         let names = names.filter(|n| !n.is_empty()).collect::<Vec<_>>();
         match (self.typing.len(), names.len()) {
             (0, _) => None,
-            (_, 0) => Some("yazıyor…".into()),
-            (_, 1..=2) => Some(format!("{} yazıyor…", names.join(", "))),
-            (_, n) => Some(format!("{n} kişi yazıyor…")),
+            (_, 0) => Some(tr("yazıyor…").into()),
+            (_, 1..=2) => Some(say!("{} yazıyor…", names.join(", "))),
+            (_, n) => Some(say!("{} kişi yazıyor…", n)),
         }
     }
 }
