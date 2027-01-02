@@ -3,6 +3,7 @@
 </p>
 <h1 align="center">Turna</h1>
 <p align="center"><strong>Linux’ta, Windows’ta ve Android’de XMPP hesabınla Türkçe sohbet et.</strong></p>
+<p align="center">Türkçe · <a href="README.en.md">English</a></p>
 <p align="center">
   <a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage"><strong>Linux için indir</strong></a>
   &nbsp; · &nbsp;

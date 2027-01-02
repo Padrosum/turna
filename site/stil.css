@@ -40,6 +40,8 @@ code{font:700 .95em Padros,sans-serif;background:#ffffff1c;padding:.1em .35em;bo
 .ust nav{display:flex;gap:28px}
 .ust nav a{text-decoration:none;padding-block:10px}
 .ust nav a:hover{text-decoration:underline}
+.dil{text-decoration:none;padding-block:10px}
+.dil:hover{text-decoration:underline}
 #tema{font:700 1rem Padros,sans-serif;color:inherit;background:none;border:2px solid currentColor;border-radius:10px;min-height:44px;padding:0 16px;cursor:pointer}
 
 .gok{position:relative;height:clamp(660px,92svh,860px);background:var(--gok);overflow:hidden}
@@ -139,7 +141,9 @@ details p{padding:0 0 20px 1.2em;max-width:38rem}
 
 @media(max-width:820px){
   .ust nav{display:none}
-  .ust{padding-block:16px}
+  .ust{padding-block:16px;gap:14px}
+  #tema{padding-inline:12px;white-space:nowrap}
+  .marka{font-size:1.5rem}
   :root{--gunes-x:70%}
   .gok{height:max(780px,100svh)}
   .soz{padding-top:104px}
@@ -159,3 +163,5 @@ details p{padding:0 0 20px 1.2em;max-width:38rem}
   dd{margin-bottom:16px}
 }
 @media(max-width:820px){[data-tema=gunduz] .ay{transform:translateY(1100%)}}
+@media(max-width:400px){.ust{gap:10px}.marka{flex:none;gap:6px;font-size:1.375rem}.marka img{width:30px}}
+@media(max-width:350px){#tema{white-space:normal;padding-inline:8px;line-height:1.1}}

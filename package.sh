@@ -12,8 +12,8 @@ apksigner verify --verbose "$apk"
 aapt dump badging "$apk" | grep -E 'package:|Version:|permission:|native-code:|launchable-activity'
 mkdir -p dist
 cp "$apk" dist/Turna-arm64.apk
-tar -czf dist/Turna-linux-x86_64.tar.gz README.md LICENSE docs install.sh src/bird.svg -C dist turna
-tar -czf dist/Turna-source.tar.gz README.md LICENSE docs DESIGN.md Cargo.toml Cargo.lock build.rs android.sh package.sh install.sh sign.sh server linux windows src android server_test.py tests .gitignore
+tar -czf dist/Turna-linux-x86_64.tar.gz README.md README.en.md LICENSE docs install.sh src/bird.svg -C dist turna
+tar -czf dist/Turna-source.tar.gz README.md README.en.md LICENSE docs DESIGN.md Cargo.toml Cargo.lock build.rs android.sh package.sh install.sh sign.sh server linux windows src android server_test.py tests .gitignore
 cd dist
 sha256sum turna turna.exe Turna-* >SHA256SUMS
 sha256sum -c SHA256SUMS

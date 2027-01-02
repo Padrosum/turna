@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Turna: an XMPP chat app for Linux, Windows and Android</title>
+<meta name="description" content="Turna is an XMPP chat app for Linux, Windows and Android. Chat one to one or in groups, make voice and video calls, send files and choose your own server.">
+<meta name="theme-color" content="#f5d6b3">
+<link rel="alternate" hreflang="tr" href="https://padrosum.uk/turna/">
+<link rel="alternate" hreflang="en" href="https://padrosum.uk/turna/en/">
+<link rel="alternate" hreflang="x-default" href="https://padrosum.uk/turna/en/">
+<link rel="icon" href="../img/turna.svg" type="image/svg+xml">
+<link rel="preload" href="../font/Padros-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../stil.css?v=5">
+<script>
+try{var t=localStorage.getItem("turna-tema")}catch(e){}
+document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark)").matches?"gece":"gunduz");
+</script>
+</head>
+<body>
+<a class="atla" href="#icerik">Skip to content</a>
+
+<header class="ust">
+  <a class="marka" href="#"><img src="../img/turna.svg" alt="" width="40" height="34">Turna</a>
+  <nav aria-label="Page">
+    <a href="#sohbet">Features</a>
+    <a href="#sifreleme">Encryption</a>
+    <a href="#basla">Getting started</a>
+    <a href="https://github.com/Padrosum/turna">GitHub</a>
+  </nav>
+  <a class="dil" href="../" hreflang="tr" lang="tr">Türkçe</a>
+  <button id="tema" type="button">Nightfall</button>
+</header>
+
+<main id="icerik">
+<section class="gok">
+  <div class="sahne" aria-hidden="true">
+    <div class="ay"></div>
+    <div class="gunes" id="gunes"></div>
+    <svg class="suru" viewBox="0 0 420 220">
+      <path d="m75 131 77-43-33-52 37 26 16 21 64-39-45 50 37 4-37 3-22 7-12-6z"/>
+      <path d="m228 70 48-23-25-45 37 41 47-20-35 26 30 7-37-1-9 4-6-5z"/>
+      <path d="m330 190 36-17-17-26 26 24 30-11-21 16 21 5-32-1z"/>
+    </svg>
+    <svg class="tepeler" viewBox="0 0 1600 340" preserveAspectRatio="xMidYMax slice">
+      <path class="t1" d="M0 150 110 92l70 22 120-74 40 18 130-50 96 70 88-30 120 64 150-92 84 40 70-34 132 96 96-44 110 52 184-88v298H0z"/>
+      <path class="t2" d="M0 176q190-20 430 92l270-30 210-96q160 20 320 84l370-118v232H0z"/>
+      <path class="t3" d="M0 262q240-50 620 36l330-14 260-52q190 6 390-34v142H0z"/>
+    </svg>
+  </div>
+  <div class="soz">
+    <h1>Chat, and choose your own&nbsp;server.</h1>
+    <p>Turna is a chat app for Linux, Windows and Android. It uses XMPP, so you can write to people on other servers and in other apps. You can also call friends who use Turna. The app is in Turkish for now; an English version is planned.</p>
+    <div class="indir">
+      <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Download for Android<small>Android 8 or later, ARM64</small></a>
+      <a class="dugme" data-os="windows" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe">Download for Windows<small>Windows 10 or later, 64-bit</small></a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage">Download for Linux<small>AppImage, x86_64</small></a>
+    </div>
+  </div>
+</section>
+
+<section class="su">
+  <div class="yansima" aria-hidden="true"><svg viewBox="0 0 240 300"><path d="M20 0h200l-46 9 40 8-62 8 36 9-50 8 30 10-44 9 52 10-34 12 22 14-40 12 26 18-34 14 18 22-22 18 12 30-10 40-8-40 10-30-24-18 20-22-36-14 28-18-42-12 24-14-38-12 54-10-48-9 34-10-54-8 40-9-66-8 44-8z"/></svg></div>
+  <figure class="ekran">
+    <div class="pencere">
+      <img class="g" src="../img/masaustu.webp?v=4" width="2360" height="1378" alt="Turna on a computer: the chat list on the left, and on the right a chat with Ada that has a reply and a reaction">
+      <img class="k" src="../img/masaustu-gece.webp?v=4" width="2360" height="1378" alt="The same chat on a computer in the dark theme">
+    </div>
+    <div class="telefon">
+      <img class="g" src="../img/telefon.webp?v=4" width="760" height="1400" alt="The same chat on a phone, filling the screen">
+      <img class="k" src="../img/telefon-gece.webp?v=4" width="760" height="1400" alt="The same chat on a phone in the dark theme">
+    </div>
+    <figcaption>One account on two devices. What you write on one appears on the other, and what you read on one counts as read on both.</figcaption>
+  </figure>
+
+  <div class="ic" id="sohbet">
+    <h2>What can you do in a chat?</h2>
+    <ol class="akis">
+      <li class="ben">
+        <div class="balon"><blockquote><b>Ada</b>Shall we meet by the lake?</blockquote>Sure, I’ll be there before sunset.<span class="alt">18:04, edited, Read</span></div>
+        <div class="not"><h3>Reply now, fix it later</h3><p>Quote a message in your reply, and fix typos after sending. Turn off typing and read status if you prefer.</p></div>
+      </li>
+      <li>
+        <div class="balon ses"><svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true"><circle cx="21" cy="21" r="21"/><path d="M17 13v16l13-8z"/></svg><span>Voice message<i></i></span><span class="alt">0:07</span></div>
+        <div class="not"><h3>Leave a voice message</h3><p>Record it and listen before you send. A recording can last up to 10 minutes.</p></div>
+      </li>
+      <li class="ben">
+        <div class="balon arama"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M8.3 4.2 6 4.5C4.9 4.7 4.1 5.6 4.2 6.7c.7 7 6.100 12.400 13.100 13.100 1.100.1 2-.7 2.200-1.800l.3-2.300c.1-.8-.3-1.500-1-1.900l-2.600-1.200c-.7-.3-1.500-.2-2 .4l-.9 1c-1.900-1-3.300-2.400-4.300-4.300l1-.9c.6-.5.7-1.300.4-2L10.200 5.200c-.3-.7-1.100-1.100-1.900-1z"/></svg><span>Voice call · 3:12<span class="alt">18:07</span></span></div>
+        <div class="not"><h3>Call with voice or video</h3><p>Tap the phone when typing would take too long, or the camera to see each other. You can keep writing during the call. There are no group calls.</p></div>
+      </li>
+      <li class="ben">
+        <div class="balon dosya"><b>trip-video.mp4</b>Video, 48 MB<span class="alt">18:09, Delivered</span></div>
+        <div class="not"><h3>Send files, videos and photos</h3><p>Send any file up to 100 MB. Turna tells you if your server’s limit is lower. Location details are removed from photos you send with the camera button.</p></div>
+      </li>
+      <li>
+        <div class="balon">Lovely! There were cranes here last week.<span class="tepki"><span>👍</span><span>❤️ 2</span></span></div>
+        <div class="not"><h3>React</h3><p>Not everything needs a reply. Tap the message and pick an emoji. Copying the text is in the same place.</p></div>
+      </li>
+      <li class="ben">
+        <div class="balon silik">This message was deleted<span class="alt">18:12</span></div>
+        <div class="not"><h3>Take a message back</h3><p>Delete it from your device only, or for everyone. If the other person’s app doesn’t support deletion, the message may stay there.</p></div>
+      </li>
+    </ol>
+  </div>
+
+  <div class="ic ikili">
+    <div class="telefon tek">
+      <img class="g" loading="lazy" src="../img/grup.webp?v=4" width="760" height="1400" alt="Messages and a photo in a birdwatching group">
+      <img class="k" loading="lazy" src="../img/grup-gece.webp?v=4" width="760" height="1400" alt="The birdwatching group in the dark theme">
+    </div>
+    <div>
+      <h2>In a crowd, or without internet</h2>
+      <dl>
+        <dt>Groups</dt><dd>Give it a name, pick people, and your group is ready. It isn’t listed anywhere, and only people you invite can join. You can appoint admins, remove members and rename it.</dd>
+        <dt>Public groups</dt><dd>Type a topic, search public groups on different servers and join one.</dd>
+        <dt>Contacts</dt><dd>Set a profile photo, pin important chats to the top and block people.</dd>
+        <dt>History</dt><dd>Your messages are stored encrypted on your device. You can open and search them offline, and move them to another device with a password-protected backup.</dd>
+        <dt>Notifications</dt><dd>You hear about new messages and incoming calls even after closing the app. Turna reconnects by itself when your phone restarts.</dd>
+        <dt>Appearance</dt><dd>Light and dark themes, four colours and four text sizes.</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="derin" id="sifreleme">
+  <svg class="kiyi" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 61V30l210 9-90 7 330-6-130 9 340-15-70 11 330-19-90 15 370-24v44z"/></svg>
+  <div class="ic">
+    <h2>End-to-end encryption, and its limits</h2>
+    <p class="giris">Turna speaks OMEMO, as do Conversations, Gajim and Dino. If the other person’s app supports it, encryption turns on by itself.</p>
+    <div class="terazi">
+      <div>
+        <h3>Protected</h3>
+        <ul>
+          <li>The server can’t see the contents of messages, photos, files and voice messages.</li>
+          <li>If encryption is on and no key is found, the message isn’t sent unencrypted. You get the text back.</li>
+          <li>Your voice and video are encrypted during calls.</li>
+          <li>You can compare fingerprints to verify the other person’s device.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Not protected</h3>
+        <ul>
+          <li>Your server sees whom you write to, when and how much, as well as group names and members.</li>
+          <li>Reaction emoji, typing status and read status are not encrypted.</li>
+          <li>Call keys are not verified with OMEMO, so you are trusting your server not to interfere. People you call or answer can see your IP address.</li>
+          <li>The encryption library has not had an independent audit. If your safety depends on privacy, choose an audited app.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="dip" id="basla">
+  <svg class="kiyi" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 61V14l300 17-110 8 420-10-160 11 330-4-80 9 310 3-120 6 310-18v25z"/></svg>
+  <div class="ic">
+    <h2>Three steps to your first message</h2>
+    <ol class="adim">
+      <li><h3>Install</h3><p>On Android, download and open the APK, then confirm the installation. On Windows, open the installer. On Linux, make the AppImage executable and open it.</p></li>
+      <li><h3>Open an account or sign in</h3><p>Without an account, tap New account (<i lang="tr">Yeni hesap aç</i>), pick a server, then choose a name and password. No phone number is needed. If you have an XMPP account, sign in with it.</p></li>
+      <li><h3>Write</h3><p>Add your friend’s address under Contacts (<i lang="tr">Kişiler</i>). Addresses look like <!--email_off--><code>name@example.org</code><!--/email_off-->, and you can be on different servers.</p></li>
+    </ol>
+
+    <h2 class="ara">Which server should I choose?</h2>
+    <p class="giris">If you aren’t sure, start with jabber.de. They are all free, and whichever you choose, you can write to people on the others.</p>
+    <ul class="sunucu">
+      <li><b>jabber.de</b><span>Suggested. You open the account inside Turna.</span></li>
+      <li><b>uuxo.net</b><span>You open the account inside Turna.</span></li>
+      <li><b>movim.eu</b><span>You open the account on its own site. Turna takes you to the page.</span></li>
+      <li><b>TurnaChat</b><span>Turna’s own server. Accounts are by invitation only.</span></li>
+    </ul>
+
+    <h2 class="ara">Common questions</h2>
+    <div class="sss">
+      <details><summary>Does Turna cost anything?</summary><p>No. Turna is free of charge and free software. Its source code is on GitHub under the GPL 3.0 license.</p></details>
+      <details><summary>How do updates arrive?</summary><p>Turna looks for new versions itself. On Linux and Windows it downloads and installs them, and they take effect the next time you open the app. On Android 10 and later it downloads the update and asks you to confirm. On Android 8 and 9 it opens the download link in your browser.</p></details>
+      <details><summary>Why won’t my call connect?</summary><p>If you are on different networks, for example when one of you uses mobile data, your server may need a call relay (STUN/TURN). TurnaChat has one. On Linux, sound also needs the pulseaudio-utils package (libpulse on Arch).</p></details>
+      <details><summary>What if I forget my password?</summary><p>Turna can’t recover it, so write it down somewhere. Your account is on the server you chose.</p></details>
+      <details><summary>Why does Windows show a warning?</summary><p>The installer has no paid publisher certificate, and Windows warns about publishers it doesn’t know. Press More info, then Run anyway. Only download the file from this page or GitHub.</p></details>
+      <details><summary>How do I add Turna to my Linux app menu?</summary><p><a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Extract the archive</a> into an empty folder and run <code>./install.sh</code> there. The Linux files work on Ubuntu 22.04, Debian 12 and newer distributions.</p></details>
+      <details><summary>Is there an iPhone version?</summary><p>Not for now. Your friends there can use another XMPP app and still write to you.</p></details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="taban">
+  <div class="ic">
+    <p class="son">You have reached the bottom of the lake. Someone up there may be waiting for your message.</p>
+    <div class="indir">
+      <a class="dugme" data-os="android" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-arm64.apk">Download for Android</a>
+      <a class="dugme" data-os="windows" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-windows-x86_64-kurulum.exe">Download for Windows</a>
+      <a class="dugme" data-os="linux" href="https://github.com/Padrosum/turna/releases/latest/download/Turna-x86_64.AppImage">Download for Linux</a>
+    </div>
+    <ul>
+      <li><a href="https://github.com/Padrosum/turna">Source code</a></li>
+      <li><a href="https://github.com/Padrosum/turna/releases/latest">Release notes (Turkish)</a></li>
+      <li><a href="https://github.com/Padrosum/turna/issues">Report a problem</a></li>
+      <li><a href="https://github.com/Padrosum/turna/blob/main/LICENSE">GPL 3.0 license</a></li>
+    </ul>
+  </div>
+</footer>
+<script>
+const kok=document.documentElement,dugme=document.getElementById("tema");
+function yaz(){const g=kok.dataset.tema=="gece";dugme.textContent=g?"Daybreak":"Nightfall";document.querySelector("meta[name=theme-color]").content=g?"#13272d":"#f5d6b3"}
+function cevir(){kok.dataset.tema=kok.dataset.tema=="gece"?"gunduz":"gece";try{localStorage.setItem("turna-tema",kok.dataset.tema)}catch(e){}yaz()}
+dugme.onclick=cevir;document.querySelector(".sahne").onclick=e=>{if(e.target.matches(".gunes,.ay"))cevir()};yaz();
+kok.dataset.os=/Android/.test(navigator.userAgent)?"android":/Windows/.test(navigator.userAgent)?"windows":/Linux/.test(navigator.userAgent)?"linux":"";
+</script>
+</body>
+</html>
