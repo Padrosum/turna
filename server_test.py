@@ -11,7 +11,7 @@ from pathlib import Path
 IMAGE = 'turna-prosody-test'
 PEER = 'turna-omemo-peer'
 CALLER = 'turna-call-peer'
-TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'spare_backup', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups', 'calls', 'calls_reach_every_device', 'foreign_call']
+TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'spare_backup', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups', 'calls', 'calls_reach_every_device', 'foreign_call', 'video_calls', 'foreign_video']
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -92,7 +92,7 @@ allow_registration = true
                     time.sleep(60)
             env = dict(os.environ, SSL_CERT_FILE=str(pem), TURNA_TEST_ENDPOINT=f'127.0.0.1:{xmpp}',
                        TURNA_TEST_CONTAINER=name)
-            peers = {'foreign_client': ('omemo_peer.py', PEER), 'foreign_call': ('call_peer.py', CALLER)}
+            peers = {'foreign_client': ('omemo_peer.py', PEER), 'foreign_call': ('call_peer.py', CALLER), 'foreign_video': ('call_peer.py', CALLER)}
             if test in peers:
                 script, image = peers[test]
                 run('docker', 'run', '-d', '--name', f'{name}-bot', '--network', f'container:{name}', '-v', f'{d}:/test:ro',
@@ -119,7 +119,7 @@ else:
 RUN pip install -q --root-user-action=ignore slixmpp-omemo==2.2.0
 CMD ["python", "-I", "/peer.py"]
 ''', stdout=subprocess.DEVNULL)
-    if 'foreign_call' in chosen:
+    if {'foreign_call', 'foreign_video'} & set(chosen):
         run('docker', 'build', '-q', '-t', CALLER, '-', input=b'''FROM python:3.13-slim
 RUN pip install -q --root-user-action=ignore slixmpp==1.10.0 aiortc==1.14.0 numpy
 CMD ["python", "-I", "/peer.py"]

@@ -1872,3 +1872,131 @@ fn foreign_call() {
         crate::call::fake::LEVELS.lock().unwrap().clear();
     }
 }
+
+/// Görüntülü aramanın ekranı. Karşıdan hareketli kare gelene kadar bekler.
+fn watch(lens: &crate::lens::Lens) -> slint::Rgb8Pixel {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let (mut last, mut moved) = (None, 0);
+    while std::time::Instant::now() < end {
+        if let Some(now) = lens.faces().1 {
+            let pixels = now.as_slice().to_vec();
+            moved += last.as_ref().is_some_and(|l| *l != pixels) as u32;
+            if moved == 10 {
+                let mut all = pixels;
+                all.sort_by_key(|p| p.r as u32 + p.g as u32 + p.b as u32);
+                return all[all.len() / 2];
+            }
+            last = Some(pixels);
+        }
+        nap(40);
+    }
+    panic!("görüntü akmadı, hareketli kare: {moved}");
+}
+impl User {
+    fn video(&self, what: Stage) -> std::sync::Arc<crate::lens::Lens> {
+        self.wait("görüntülü arama", |u| match u {
+            Update::Call(Some(r)) if r.stage == what => Some(r.lens.clone().expect("görüntüsüz")),
+            _ => None,
+        })
+    }
+}
+#[test]
+fn video_calls() {
+    let (ada, efe) = ("ada@localhost", "efe@localhost");
+    let to = || address(efe).unwrap();
+    let (a, b) = (login("ada", "test-only"), login("efe", "test-only"));
+    a.online();
+    b.online();
+    befriend(&a, &b, efe, ada);
+    a.send(Cmd::Watch(to()));
+    // Çalarken arayan yalnız kendini görür.
+    b.video(Stage::Incoming);
+    // Kamerayla yanıtlanır.
+    b.send(Cmd::Camera(true));
+    let (at_a, at_b) = (a.video(Stage::Live), b.video(Stage::Live));
+    let colors = [watch(&at_a), watch(&at_b)];
+    println!("renkler: {colors:?}");
+    // İki uç kendi kamerasını değil, karşınınkini görür.
+    assert!(colors.iter().any(|p| p.b > p.r) && colors.iter().any(|p| p.b < p.g));
+    assert!(at_a.faces().0.is_some() && at_b.faces().0.is_some());
+    nap(1000);
+    assert!(loudness().iter().all(|l| *l > 300.));
+    // Kapanan kamera karşıda kaybolur, açılınca geri gelir.
+    a.send(Cmd::Camera(false));
+    nap(4000);
+    assert!(at_b.faces().1.is_none() && at_a.faces().1.is_some());
+    a.send(Cmd::Camera(true));
+    watch(&at_b);
+    a.send(Cmd::Hang);
+    for user in [&a, &b] {
+        user.call_note("Görüntülü arama · 0:");
+        user.idle();
+    }
+    assert!(!at_a.on() && !at_b.on());
+
+    // Yalnız sesle yanıtlayan, karşıyı görür ama görünmez.
+    a.send(Cmd::Watch(to()));
+    b.video(Stage::Incoming);
+    b.send(Cmd::PickUp);
+    let (at_a, at_b) = (a.video(Stage::Live), b.video(Stage::Live));
+    watch(&at_b);
+    assert!(!at_b.on() && at_a.faces().1.is_none());
+    b.send(Cmd::Hang);
+    a.idle();
+    b.idle();
+
+    a.send(Cmd::Watch(to()));
+    b.video(Stage::Incoming);
+    a.send(Cmd::Hang);
+    b.call_note("Cevapsız görüntülü arama");
+    b.idle();
+}
+/// Turna'yla kod paylaşmayan istemciyle iki yönde görüntülü konuşur.
+#[test]
+fn foreign_video() {
+    let id = "bot@localhost";
+    let bot = || address(id).unwrap();
+    let ada = login("ada", "test-only");
+    ada.online();
+    ada.send(Cmd::Text(bot(), "selam".into()));
+    for ours in [true, false] {
+        if ours {
+            ada.send(Cmd::Watch(bot()));
+        } else {
+            ada.send(Cmd::Text(bot(), "izle".into()));
+            ada.video(Stage::Incoming);
+            ada.send(Cmd::Camera(true));
+        }
+        let lens = ada.video(Stage::Live);
+        let color = watch(&lens);
+        println!("biz aradık: {ours}, renk: {color:?}");
+        assert!(color.b > 120 && color.r < 90);
+        ada.line("gördüm");
+        ada.send(Cmd::Hang);
+        ada.call_note("Görüntülü arama · 0:");
+        ada.line("kapandı");
+    }
+    // Akış numarası bildirmeyen istemciyle arama kopmaz, sesle sürer.
+    ada.send(Cmd::Text(bot(), "numarasız".into()));
+    ada.line("tamam");
+    for ours in [true, false] {
+        if ours {
+            ada.send(Cmd::Watch(bot()));
+        } else {
+            ada.send(Cmd::Text(bot(), "izle".into()));
+            ada.video(Stage::Incoming);
+            ada.send(Cmd::Camera(true));
+        }
+        ada.failed("sesle sürüyor");
+        ada.stage(Stage::Live);
+        crate::call::fake::LEVELS.lock().unwrap().clear();
+        ada.line("duydum");
+        nap(1500);
+        let loud = loudness();
+        println!("sesle, biz aradık: {ours}, duyulan: {loud:?}");
+        assert!(*loud.last().unwrap() > 300.);
+        ada.send(Cmd::Hang);
+        ada.call_note("Sesli arama · 0:");
+        ada.line("kapandı");
+    }
+}

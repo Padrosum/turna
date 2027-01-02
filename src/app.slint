@@ -415,14 +415,24 @@ export component Turna inherits Window {
  in-out property <string> call-text;
  in-out property <bool> call-muted;
  in-out property <bool> call-loud;
- callback dial();
- callback pick-up();
+ /// Görüntülü arama: iki görüntü, kameranın açık olduğu ve küçültülüp sohbete dönüldüğü.
+ in-out property <bool> call-video;
+ in-out property <bool> call-camera;
+ in-out property <bool> call-small;
+ in-out property <image> call-own;
+ in-out property <image> call-theirs;
+ private property <bool> watching:online && call-stage>0 && call-video && !call-small;
+ callback camera(bool);
+ callback flip();
+ /// `true` görüntülü arar veya kamerayla yanıtlar.
+ callback dial(bool);
+ callback pick-up(bool);
  callback hang-up();
  callback mute(bool);
  callback loud(bool);
  callback call-tick();
  Timer {interval:500ms;running:root.call-stage==3;triggered=>{root.call-tick();}}
- private property <length> strip:online && call-stage>0 ? 66px : 0px;
+ private property <length> strip:online && call-stage>0 && !watching ? 66px : 0px;
  in-out property <string> playing;
  in-out property <bool> playing-active;
  in-out property <float> voice-at;
@@ -567,6 +577,7 @@ export component Turna inherits Window {
   if page=="backup" || page=="restore" {if !backup-busy {page="settings";info="";} return true;}
   if page=="spare" {if !spare-returning {page="settings";info="";} return true;}
   if page=="desk" {page="settings";info="";return true;}
+  if watching && call-stage>1 {call-small=true;return true;}
   if page!="" {page="";return true;}
   if active!="" && !wide {open("");return true;}
   if tab==0 && query!="" {query="";return true;}
@@ -584,17 +595,17 @@ export component Turna inherits Window {
   width:root.width - self.x - root.safe-area-insets.right;
   background:root.call-stage==1 ? Theme.chosen : Theme.side;
   Rectangle {y:parent.height - 1px;height:1px;background:Theme.line;}
-  TouchArea {clicked=>{root.page="";root.open(root.call-chat);}}
+  TouchArea {clicked=>{if root.call-video {root.call-small=false;}else{root.page="";root.open(root.call-chat);}}}
   HorizontalLayout {padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:10px;spacing:8px;
    VerticalLayout {alignment:center;Avatar {height:42px;initial:root.call-initial;face:root.call-face;}}
    VerticalLayout {horizontal-stretch:1;alignment:center;
     Ink {text:root.call-title;font-weight:700;}
-    Hint {text:root.call-text;accessible-role:text;accessible-label:"Sesli arama, " + root.call-text;}
+    Hint {text:root.call-text;accessible-role:text;accessible-label:(root.call-video ? "Görüntülü arama, " : "Sesli arama, ") + root.call-text;}
    }
    if root.call-stage>1: Round {fill:root.call-muted ? Theme.primary : Theme.hover;sign:root.call-muted ? Theme.on : Theme.ink;icon:root.call-muted ? @image-url("mute.svg") : @image-url("mic.svg");label:root.call-muted ? "Mikrofonu aç" : "Mikrofonu sustur";clicked=>{root.mute(!root.call-muted);}}
    if root.call-stage>1 && !root.desktop: Round {fill:root.call-loud ? Theme.primary : Theme.hover;sign:root.call-loud ? Theme.on : Theme.ink;icon:@image-url("loud.svg");label:root.call-loud ? "Hoparlörü kapat" : "Hoparlörü aç";clicked=>{root.call-loud=!root.call-loud;root.loud(root.call-loud);}}
    Round {fill:#b23a26;icon:@image-url("hang.svg");label:root.call-stage==1 ? "Reddet" : "Aramayı bitir";clicked=>{root.hang-up();}}
-   if root.call-stage==1: Round {fill:#2a7d57;icon:@image-url("phone.svg");label:"Yanıtla";clicked=>{root.pick-up();}}
+   if root.call-stage==1: Round {fill:#2a7d57;icon:@image-url("phone.svg");label:"Yanıtla";clicked=>{root.pick-up(false);}}
   }
  }
  surface:=FocusScope {
@@ -744,7 +755,8 @@ export component Turna inherits Window {
     if !root.wide: Action {label:"Geri";subtle:true;clicked=>{root.open("");}}
     if root.wide: VerticalLayout {alignment:center;Avatar {height:42px;initial:root.person-initial;group:root.group;face:root.person-face;}}
     VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.detail;}}
-    if !root.group && !root.blocked && root.active!=root.account: Action {subtle:true;icon:@image-url("phone.svg");label:"Sesli ara";clicked=>{root.dial();}}
+    if !root.group && !root.blocked && root.active!=root.account: Action {subtle:true;icon:@image-url("phone.svg");label:"Sesli ara";clicked=>{root.dial(false);}}
+    if !root.group && !root.blocked && root.active!=root.account: Action {subtle:true;icon:@image-url("camera.svg");label:"Görüntülü ara";clicked=>{root.dial(true);}}
     if root.joined: Action {subtle:true;icon:root.secure ? @image-url("lock.svg") : @image-url("unlock.svg");label:root.secure ? "Uçtan uca şifreli" : "Şifresiz";clicked=>{root.show-keys();}}
     Action {subtle:true;icon:@image-url("info.svg");label:root.group ? "Grup bilgisi" : "Kişi bilgisi";clicked=>{root.show-person();}}
     if root.wide && root.group: HorizontalLayout {spacing:4px;alignment:end;
@@ -1143,5 +1155,45 @@ export component Turna inherits Window {
   Action {x:14px;y:14px;width:self.min-width;height:46px;label:"Kapat";clicked=>{root.viewing=false;}}
   Action {x:parent.width - self.width - 14px;y:14px;width:self.min-width;height:46px;label:"Seçenekler";clicked=>{root.viewing=false;root.marked=root.viewed-id;}}
  }
-}
+} if root.watching: Rectangle {
+  background:#0c1f20;
+  TouchArea {}
+  if root.call-theirs.width>0: Image {source:root.call-theirs;image-fit:contain;width:100%;height:100%;}
+  if root.call-theirs.width==0: VerticalLayout {alignment:center;spacing:10px;
+   HorizontalLayout {alignment:center;Avatar {size:96px;initial:root.call-initial;face:root.call-face;}}
+   if root.call-stage==3: Text {text:"Kamerası kapalı";color:#dfe8e4;horizontal-alignment:center;font-size:15px * Theme.scale;}
+  }
+  Rectangle {
+   x:root.safe-area-insets.left + 10px;y:root.safe-area-insets.top + 10px;
+   width:min(names.preferred-width,parent.width - self.x - 150px);height:names.preferred-height;border-radius:14px;background:#0c1f20a0;
+   names:=HorizontalLayout {padding:8px;padding-right:16px;spacing:8px;
+    if root.call-stage>1: Round {fill:transparent;icon:@image-url("shrink.svg");label:"Sohbete dön";clicked=>{root.call-small=true;}}
+    VerticalLayout {alignment:center;
+     Text {text:root.call-title;color:#ffffff;font-size:17px * Theme.scale;font-weight:700;overflow:elide;}
+     Text {text:root.call-text;color:#dfe8e4;font-size:14px * Theme.scale;accessible-role:text;accessible-label:"Görüntülü arama, " + root.call-text;}
+    }
+   }
+  }
+  if root.call-own.width>0: Rectangle {
+   private property <float> ratio:root.call-own.height / root.call-own.width;
+   width:self.ratio>1 ? 96px : 128px;height:self.width * self.ratio;
+   x:parent.width - self.width - root.safe-area-insets.right - 12px;y:root.safe-area-insets.top + 12px;
+   border-radius:12px;clip:true;background:#103e40;
+   Image {source:root.call-own;width:100%;height:100%;image-fit:cover;}
+  }
+  VerticalLayout {
+   x:0px;width:100%;y:parent.height - self.height - root.safe-area-insets.bottom - 24px;height:self.preferred-height;spacing:14px;
+   if root.info!="": Text {text:root.info;color:#ffd9cf;horizontal-alignment:center;wrap:word-wrap;font-size:15px * Theme.scale;}
+   HorizontalLayout {alignment:center;spacing:14px;
+    if root.call-stage>1: Round {fill:root.call-muted ? #fffdf7 : #2c4a4b;sign:root.call-muted ? #103e40 : #fffdf7;icon:root.call-muted ? @image-url("mute.svg") : @image-url("mic.svg");label:root.call-muted ? "Mikrofonu aç" : "Mikrofonu sustur";clicked=>{root.mute(!root.call-muted);}}
+    if root.call-stage>1: Round {fill:root.call-camera ? #2c4a4b : #fffdf7;sign:root.call-camera ? #fffdf7 : #103e40;icon:root.call-camera ? @image-url("camera.svg") : @image-url("camera-off.svg");label:root.call-camera ? "Kamerayı kapat" : "Kamerayı aç";clicked=>{root.camera(!root.call-camera);}}
+    // Kamera kapanınca yerinde kalır, öbür düğmeler parmağın altından kaymaz.
+    if root.call-stage>1 && !root.desktop: Round {opacity:root.call-camera ? 1 : 0.4;fill:#2c4a4b;icon:@image-url("flip.svg");label:"Diğer kameraya geç";clicked=>{root.flip();}}
+    if root.call-stage>1 && !root.desktop: Round {fill:root.call-loud ? #fffdf7 : #2c4a4b;sign:root.call-loud ? #103e40 : #fffdf7;icon:@image-url("loud.svg");label:root.call-loud ? "Hoparlörü kapat" : "Hoparlörü aç";clicked=>{root.call-loud=!root.call-loud;root.loud(root.call-loud);}}
+    Round {fill:#b23a26;icon:@image-url("hang.svg");label:root.call-stage==1 ? "Reddet" : "Aramayı bitir";clicked=>{root.hang-up();}}
+    if root.call-stage==1: Round {fill:#2c4a4b;icon:@image-url("phone.svg");label:"Yalnız sesle yanıtla";clicked=>{root.pick-up(false);}}
+    if root.call-stage==1: Round {fill:#2a7d57;icon:@image-url("camera.svg");label:"Kamerayla yanıtla";clicked=>{root.pick-up(true);}}
+   }
+  }
+ }
 }

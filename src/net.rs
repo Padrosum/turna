@@ -159,6 +159,10 @@ pub enum Cmd {
     Delete(BareJid),
     /// Sesli arama: ara, yanıtla, kapat veya reddet, mikrofonu sustur.
     Call(BareJid),
+    /// Görüntülü ara, kamerayı aç (çalıyorsa yanıtla) veya kapat, diğer kameraya geç.
+    Watch(BareJid),
+    Camera(bool),
+    Flip,
     PickUp,
     Hang,
     Mute(bool),
@@ -1297,7 +1301,16 @@ impl Session {
             Cmd::NewMember => self.invite_member().await,
             Cmd::Password(who) => self.reset_password(who).await,
             Cmd::Delete(who) => self.delete_member(who).await,
-            Cmd::Call(to) => self.dial(to).await,
+            Cmd::Call(to) => self.dial(to, false).await,
+            Cmd::Watch(to) => self.dial(to, true).await,
+            Cmd::Camera(on) => {
+                // Çalan arama kamerayla yanıtlandı.
+                if on {
+                    self.pick_up().await;
+                }
+                self.camera(on)
+            }
+            Cmd::Flip => self.flip(),
             Cmd::PickUp => self.pick_up().await,
             Cmd::Hang => self.hang_up().await,
             Cmd::Mute(on) => self.mute(on),

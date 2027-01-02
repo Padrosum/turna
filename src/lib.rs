@@ -1,6 +1,7 @@
 mod call;
 #[cfg(target_os = "android")]
 mod installer;
+mod lens;
 mod net;
 mod omemo;
 mod people;
@@ -1224,14 +1225,29 @@ pub fn run(platform: update::Platform) {
         s.borrow_mut().listen(&w, &url);
     });
     let ui = callback();
-    w.on_dial(move || {
+    w.on_dial(move |video| {
         let (w, s) = ui();
-        s.borrow_mut().dial(&w);
+        s.borrow_mut().dial(&w, video);
     });
     let ui = callback();
-    w.on_pick_up(move || {
+    w.on_pick_up(move |video| {
         let (w, s) = ui();
-        s.borrow_mut().pick_up(&w);
+        s.borrow_mut().pick_up(&w, video);
+    });
+    let ui = callback();
+    w.on_camera(move |on| {
+        let (w, s) = ui();
+        s.borrow_mut().camera(&w, on);
+    });
+    let ui = callback();
+    w.on_flip(move || {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::Flip);
+    });
+    let ui = callback();
+    shared::on_paint(move || {
+        let (w, s) = ui();
+        s.borrow().show_faces(&w);
     });
     w.on_hang_up(shared::hang_up);
     let ui = callback();
@@ -1520,8 +1536,10 @@ pub fn run(platform: update::Platform) {
                         s.picked(&w, &chat);
                     }
                 }
-                #[cfg(not(target_os = "android"))]
-                Signal::CallSound(message) => w.set_info(message.into()),
+                Signal::CallSound(message) => {
+                    w.set_info(message.into());
+                    s.show_call(&w);
+                }
                 Signal::BackupSaved(name) => s.backup_saved(&w, name),
                 Signal::File(Ok((name, data))) if s.photo_for == people::BACKUP => {
                     s.photo_for.clear();
@@ -1976,6 +1994,13 @@ fn preview(w: &Turna, s: &mut State) {
                     std::time::Instant::now().checked_sub(std::time::Duration::from_secs(s))
                 }),
                 muted: mode.contains("muted"),
+                lens: mode.contains("video").then(|| {
+                    let (lens, _) = lens::Lens::new();
+                    lens.turn_on(true);
+                    lens.preview(&lens::pattern(3, 40));
+                    lens.watched(&lens::pattern(20, 200));
+                    lens
+                }),
             });
             let note = |text: &str, own| {
                 let Update::Line(mut line) = line(ada, "", text, own) else {

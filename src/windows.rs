@@ -1,6 +1,7 @@
 //! Windows bildirimi, görsel seçimi, ses ve tek kopya çalışma.
 use crate::{
     call::{Mixer, Rate},
+    lens::{Frame, HIGH, Lens, PACE, Plane, WIDE},
     net::Sound,
     shared::{Signal, read, save_in, signal},
     voice::Audio,
@@ -14,10 +15,15 @@ use std::{
 use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::{TimeSpan, TypedEventHandler},
+    Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, BitmapSize, SoftwareBitmap},
     Media::{
-        Capture::{MediaCapture, MediaCaptureInitializationSettings, StreamingCaptureMode},
+        Capture::{
+            Frames::{MediaFrameReaderStartStatus, MediaFrameSourceKind},
+            MediaCapture, MediaCaptureInitializationSettings, MediaCaptureMemoryPreference,
+            StreamingCaptureMode,
+        },
         Core::MediaSource,
-        MediaProperties::{AudioEncodingQuality, MediaEncodingProfile},
+        MediaProperties::{AudioEncodingQuality, MediaEncodingProfile, MediaEncodingSubtypes},
         Playback::MediaPlayer,
         Transcoding::MediaTranscoder,
     },
@@ -92,16 +98,21 @@ fn toast_xml(title: &str, body: &str) -> String {
     )
 }
 /// Gelen arama. Windows bu türü yanıtlanana kadar ekranda tutar ve zil çalar.
-fn ring_xml(title: &str) -> String {
+fn ring_xml(title: &str, video: bool) -> String {
     format!(
-        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>Seni arıyor</text></binding></visual><actions><action content=\"Yanıtla\" arguments=\"answer\"/><action content=\"Reddet\" arguments=\"reject\"/></actions><audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/></toast>",
-        plain(title)
+        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual><actions><action content=\"Yanıtla\" arguments=\"answer\"/><action content=\"Reddet\" arguments=\"reject\"/></actions><audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/></toast>",
+        plain(title),
+        if video {
+            "Görüntülü arıyor"
+        } else {
+            "Seni arıyor"
+        }
     )
 }
 /// Süren zilin numarası ve bildirimi. Numara, geç görünen eski bildirimi ayırır.
 static RING: Mutex<(u32, Option<ToastNotification>)> = Mutex::new((0, None));
 #[cfg_attr(test, allow(dead_code))]
-pub fn ring(chat: &str, title: &str) {
+pub fn ring(chat: &str, title: &str, video: bool) {
     ring_off();
     if cfg!(feature = "preview") {
         return;
@@ -109,14 +120,14 @@ pub fn ring(chat: &str, title: &str) {
     let run = RING.lock().unwrap().0;
     let (chat, title) = (chat.to_owned(), title.to_owned());
     std::thread::spawn(move || {
-        if let Err(e) = ring_toast(run, chat, &title) {
+        if let Err(e) = ring_toast(run, chat, &title, video) {
             eprintln!("Turna: arama bildirimi gösterilemedi: {e}");
         }
     });
 }
-fn ring_toast(run: u32, chat: String, title: &str) -> Result<()> {
+fn ring_toast(run: u32, chat: String, title: &str, video: bool) -> Result<()> {
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(ring_xml(title)))?;
+    xml.LoadXml(&HSTRING::from(ring_xml(title, video)))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     toast.Activated(&TypedEventHandler::new(
         move |_, args: windows::core::Ref<windows::core::IInspectable>| {
@@ -151,7 +162,7 @@ pub fn ring_off() {
     });
 }
 /// Windows masaüstü uygulamasına ayrıca izin sormaz, kapalıysa mikrofon açılmaz.
-pub fn allow_mic(_: &crate::update::Platform) {
+pub fn allow_mic(_: &crate::update::Platform, _camera: bool) {
     signal(Signal::Mic(true));
 }
 /// Süren aramanın sesi ve açık ses aygıtlarını kapatan kanallar.
@@ -288,6 +299,120 @@ pub fn call_mic() {
 pub fn call_off() {
     let line = LINE.lock().unwrap().take();
     drop(line);
+}
+/// Açık kameranın numarası. Değişince önceki kamera kapanır.
+static FILM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg_attr(test, allow(dead_code))]
+pub fn film(lens: &Arc<Lens>, _front: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let run = FILM.fetch_add(1, SeqCst) + 1;
+    let weak = Arc::downgrade(lens);
+    std::thread::spawn(move || {
+        let lens = || {
+            let lens = weak.upgrade()?;
+            (lens.on() && FILM.load(SeqCst) == run).then_some(lens)
+        };
+        let result = shoot(&lens);
+        if let (Err(e), Some(lens)) = (result, lens()) {
+            eprintln!("Turna: kamera: {e}");
+            lens.turn_on(false);
+            signal(Signal::CallSound(
+                "Kamera açılamadı. Windows gizlilik ayarlarını kontrol et.",
+            ));
+        }
+    });
+}
+#[cfg_attr(test, allow(dead_code))]
+pub fn film_off() {
+    FILM.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+/// `lens` boş dönene kadar varsayılan kameranın karelerini verir.
+fn shoot(lens: &dyn Fn() -> Option<Arc<Lens>>) -> Result<()> {
+    let capture = MediaCapture::new()?;
+    let settings = MediaCaptureInitializationSettings::new()?;
+    settings.SetStreamingCaptureMode(StreamingCaptureMode::Video)?;
+    settings.SetMemoryPreference(MediaCaptureMemoryPreference::Cpu)?;
+    capture.InitializeWithSettingsAsync(&settings)?.join()?;
+    let mut source = None;
+    for pair in capture.FrameSources()? {
+        let it = pair.Value()?;
+        // Kızılötesi ve derinlik kameraları atlanır.
+        if source.is_none() && it.Info()?.SourceKind()? == MediaFrameSourceKind::Color {
+            source = Some(it);
+        }
+    }
+    let source = source.ok_or_else(windows::core::Error::empty)?;
+    let size = BitmapSize {
+        Width: WIDE as u32,
+        Height: HIGH as u32,
+    };
+    let kind = MediaEncodingSubtypes::Nv12()?;
+    let reader = capture
+        .CreateFrameReaderWithSubtypeAndSizeAsync(&source, &kind, size)?
+        .join()?;
+    if reader.StartAsync()?.join()? != MediaFrameReaderStartStatus::Success {
+        return Err(windows::core::Error::empty());
+    }
+    let (mut idle, pace) = (0, 1000 / PACE as u64);
+    let mut result = Ok(());
+    while let Some(lens) = lens() {
+        // Yeni kare yoksa boş döner.
+        let bitmap = reader
+            .TryAcquireLatestFrame()
+            .and_then(|f| f.VideoMediaFrame()?.SoftwareBitmap());
+        match bitmap {
+            Ok(bitmap) => {
+                idle = 0;
+                if let Some(frame) = frame(&bitmap)? {
+                    lens.filmed(&frame);
+                }
+            }
+            Err(e) if idle as u64 * pace > 6000 => {
+                result = Err(e);
+                break;
+            }
+            Err(_) => idle += 1,
+        }
+        drop(lens);
+        std::thread::sleep(Duration::from_millis(pace));
+    }
+    reader.StopAsync()?.join()?;
+    capture.Close()?;
+    result
+}
+fn frame(bitmap: &SoftwareBitmap) -> Result<Option<Frame>> {
+    let bitmap = if bitmap.BitmapPixelFormat()? == BitmapPixelFormat::Nv12 {
+        bitmap.clone()
+    } else {
+        SoftwareBitmap::Convert(bitmap, BitmapPixelFormat::Nv12)?
+    };
+    let buffer = bitmap.LockBuffer(BitmapBufferAccessMode::Read)?;
+    let (light, color) = (
+        buffer.GetPlaneDescription(0)?,
+        buffer.GetPlaneDescription(1)?,
+    );
+    let place = buffer.CreateReference()?;
+    let (mut from, mut size) = (std::ptr::null_mut(), 0);
+    let access = place.cast::<windows::Win32::System::WinRT::IMemoryBufferByteAccess>()?;
+    unsafe { access.GetBuffer(&mut from, &mut size)? };
+    if from.is_null() {
+        return Ok(None);
+    }
+    // Kilit açık kaldıkça bellek yerinde durur.
+    let data = unsafe { std::slice::from_raw_parts(from, size as usize) };
+    let plane = |from: usize, row: i32, step| Some(Plane(data.get(from..)?, row as usize, step));
+    let (y, uv) = (light.StartIndex as usize, color.StartIndex as usize);
+    let out = (|| {
+        let all = [
+            plane(y, light.Stride, 1)?,
+            plane(uv, color.Stride, 2)?,
+            plane(uv + 1, color.Stride, 2)?,
+        ];
+        Frame::from_planes(light.Width as usize, light.Height as usize, all, 0)
+    })();
+    place.Close()?;
+    buffer.Close()?;
+    Ok(out)
 }
 /// Okunan sohbetin bildirimleri ekrandan kalkar.
 pub fn clear(chat: &str) {
@@ -654,7 +779,7 @@ mod tests {
         xml.LoadXml(&HSTRING::from(text)).unwrap();
         let shown = xml.DocumentElement().unwrap().InnerText().unwrap();
         assert!(shown.to_string().contains("a & b  \"ü\" </text>"));
-        xml.LoadXml(&HSTRING::from(ring_xml("Ada <b> & \"c\"")))
+        xml.LoadXml(&HSTRING::from(ring_xml("Ada <b> & \"c\"", true)))
             .unwrap();
         let actions = xml.GetElementsByTagName(&HSTRING::from("action")).unwrap();
         assert_eq!(actions.Length().unwrap(), 2);

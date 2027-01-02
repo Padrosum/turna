@@ -8,6 +8,7 @@ use super::{
 #[cfg(test)]
 use crate::call::fake as system;
 use crate::call::{self, Do, Mixer, Said, Tone};
+use crate::lens::{Coded, Lens};
 #[cfg(not(test))]
 use crate::system;
 use std::{sync::Arc, time::Instant as Clock};
@@ -38,6 +39,8 @@ pub struct Ring {
     pub stage: Stage,
     pub since: Option<Clock>,
     pub muted: bool,
+    /// Görüntülü aramanın görüntüsü.
+    pub lens: Option<Arc<Lens>>,
 }
 pub(super) struct Call {
     sid: String,
@@ -49,6 +52,9 @@ pub(super) struct Call {
     stage: Stage,
     mixer: Arc<Mixer>,
     packets: Option<mpsc::Receiver<bytes::Bytes>>,
+    /// Görüntülü aramada kamera ve ekran, gönderilecek kareler.
+    lens: Option<Arc<Lens>>,
+    frames: Option<mpsc::Receiver<Coded>>,
     /// Adres bulma ve aktarma sunucuları. Kendi sunucumuz yanıtlayana kadar boştur.
     servers: Option<Vec<RTCIceServer>>,
     media: Option<mpsc::UnboundedSender<Do>>,
@@ -56,12 +62,22 @@ pub(super) struct Call {
     side: Option<Side>,
     /// Karşı tarafın içeriğe verdiği ad.
     name: String,
+    film: Option<String>,
     began: Time,
     since: Option<Clock>,
     /// Karşı tarafın kabul edilen adres sayısı.
     found: usize,
     /// Karşı tarafın tarifi alındı.
     agreed: bool,
+}
+/// Aramanın kalıcı yazısı, görüntülüyse adıyla.
+fn named(text: &str, video: bool) -> String {
+    if video {
+        let text = text.replace("Sesli", "Görüntülü");
+        text.replace("sesli", "görüntülü")
+    } else {
+        text.into()
+    }
 }
 #[derive(Default)]
 pub(super) struct Calls {
@@ -76,13 +92,18 @@ impl Drop for Calls {
     fn drop(&mut self) {
         system::ring_off();
         system::call_off();
+        if let Some(lens) = self.now.take().and_then(|c| c.lens) {
+            lens.close();
+            system::film_off();
+        }
     }
 }
-pub(super) fn features() -> [&'static str; 7] {
+pub(super) fn features() -> [&'static str; 8] {
     [
         JINGLE,
         RTP,
         "urn:xmpp:jingle:apps:rtp:audio",
+        "urn:xmpp:jingle:apps:rtp:video",
         ICE,
         DTLS,
         ASK,
@@ -137,6 +158,7 @@ impl Session {
             stage: c.stage,
             since: c.since,
             muted: c.mixer.muted(),
+            lens: c.lens.clone(),
         });
         self.emit.emit(Update::Call(ring));
     }
@@ -156,7 +178,8 @@ impl Session {
         msg.payloads.push(Element::bare("store", HINTS));
         self.send(msg).await;
     }
-    async fn open_call(&mut self, sid: String, peer: BareJid, out: bool) {
+    async fn open_call(&mut self, sid: String, peer: BareJid, out: bool, video: bool) {
+        let (lens, frames) = video.then(Lens::new).unzip();
         let (mixer, packets) = Mixer::new(if out {
             Tone::Silent
         } else if cfg!(target_os = "android") {
@@ -173,11 +196,14 @@ impl Session {
             stage: if out { Stage::Calling } else { Stage::Incoming },
             mixer,
             packets: Some(packets),
+            lens,
+            frames,
             servers: None,
             media: None,
             work: vec![],
             side: None,
             name: "0".into(),
+            film: None,
             began: chrono::Local::now(),
             since: None,
             found: 0,
@@ -190,17 +216,21 @@ impl Session {
             self.ask(Some(domain), query, Ask::Relays(sid)).await;
         }
     }
-    pub(super) async fn dial(&mut self, to: BareJid) {
+    pub(super) async fn dial(&mut self, to: BareJid, video: bool) {
         if self.calls.now.is_some() {
             return self.emit.failed("Önce süren aramayı bitir.");
         }
         let sid = random();
-        self.open_call(sid.clone(), to.clone(), true).await;
+        self.open_call(sid.clone(), to.clone(), true, video).await;
         let mixer = self.calls.now.as_ref().unwrap().mixer.clone();
         system::call_on(&mixer);
+        self.camera(video);
         self.show_call();
         let mut propose = note("propose", &sid);
         propose.append_child(element("description", RTP, &[("media", "audio")]));
+        if video {
+            propose.append_child(element("description", RTP, &[("media", "video")]));
+        }
         self.signal(to.into(), propose).await;
     }
     /// Gelen aramayı yanıtlar.
@@ -244,6 +274,39 @@ impl Session {
             _ => self.terminate("success", None).await,
         }
     }
+    /// Kamerayı açar veya kapatır. Yalnız görüntülü aramada, yanıtlayınca çalışır.
+    pub(super) fn camera(&mut self, on: bool) {
+        let call = self.calls.now.as_ref();
+        let Some(call) = call.filter(|c| c.stage != Stage::Incoming) else {
+            return;
+        };
+        let Some(lens) = &call.lens else { return };
+        if lens.on() == on {
+            return;
+        }
+        lens.turn_on(on);
+        if on {
+            system::film(lens, lens.front());
+        } else {
+            system::film_off();
+        }
+        self.show_call();
+    }
+    /// Ön ve arka kamera arasında geçer.
+    pub(super) fn flip(&mut self) {
+        let lens = self.calls.now.as_ref().and_then(|c| c.lens.as_ref());
+        if let Some(lens) = lens.filter(|l| l.on()) {
+            lens.flip();
+            system::film(lens, lens.front());
+        }
+    }
+    fn close_lens(call: &mut Call) {
+        call.frames = None;
+        if let Some(lens) = call.lens.take() {
+            lens.close();
+            system::film_off();
+        }
+    }
     pub(super) fn mute(&mut self, on: bool) {
         if let Some(call) = &self.calls.now {
             call.mixer.mute(on);
@@ -266,9 +329,11 @@ impl Session {
     }
     /// Aramayı kapatır ve sohbete yazar. `text` boşsa sonuç görüşmeden anlaşılır.
     fn finish(&mut self, text: &str, why: Option<&str>) {
-        let Some(call) = self.calls.now.take() else {
+        let Some(mut call) = self.calls.now.take() else {
             return;
         };
+        let video = call.lens.is_some();
+        Self::close_lens(&mut call);
         system::ring_off();
         system::call_off();
         let text = match (call.since, text) {
@@ -280,6 +345,7 @@ impl Session {
             (None, text) => text.into(),
         };
         let fresh = text == MISS;
+        let text = named(&text, video);
         self.calls.done.insert(call.sid.clone());
         let arrival = self.call_line(&call.peer, &call.sid, call.out, text, call.began, fresh);
         self.deliver(arrival);
@@ -350,6 +416,7 @@ impl Session {
             let mut all = payload.children();
             all.any(|d| d.is("description", RTP) && d.attr("media") == Some(kind))
         };
+        let miss = || named(MISS, media("video"));
         let name = payload.name();
         let late = delay.is_some_and(|at| (chrono::Local::now() - at).num_seconds() > 40);
         if stored.is_some() || late {
@@ -360,7 +427,7 @@ impl Session {
                 }
                 let at = stored.and_then(|s| s.at).or(delay);
                 let at = at.unwrap_or_else(chrono::Local::now);
-                let mut line = self.call_line(chat, &sid, false, MISS.into(), at, true);
+                let mut line = self.call_line(chat, &sid, false, miss(), at, true);
                 line.old = true;
                 line.archive = stored.map(|s| s.archive.clone()).unwrap_or_default();
                 self.calls.missed.insert(sid, line);
@@ -384,14 +451,14 @@ impl Session {
                 if !self.knows(&id) {
                     self.calls.done.insert(sid.clone());
                     let now = chrono::Local::now();
-                    let line = self.call_line(chat, &sid, false, MISS.into(), now, true);
+                    let line = self.call_line(chat, &sid, false, miss(), now, true);
                     self.deliver(line);
                     return true;
                 }
-                if !media("audio") || media("video") {
+                if !media("audio") {
                     self.signal(chat.clone().into(), note("reject", &sid)).await;
                     self.emit.failed(format!(
-                        "{} görüntülü aradı. Turna yalnız sesli aramayı destekliyor.",
+                        "{} sesi olmayan bir arama başlattı, Turna bunu açamıyor.",
                         self.title(&id)
                     ));
                     return true;
@@ -420,23 +487,26 @@ impl Session {
                         busy.append_child(reason);
                         self.signal(chat.clone().into(), busy).await;
                         let now = chrono::Local::now();
-                        let line = self.call_line(chat, &sid, false, MISS.into(), now, true);
+                        let line = self.call_line(chat, &sid, false, miss(), now, true);
                         self.calls.done.insert(sid);
                         self.deliver(line);
                         return true;
                     }
-                    let old = self.calls.now.take().unwrap();
+                    let mut old = self.calls.now.take().unwrap();
+                    Self::close_lens(&mut old);
                     self.calls.done.insert(old.sid);
                     system::call_off();
                     take = true;
                 }
-                self.open_call(sid.clone(), chat.clone(), false).await;
+                let video = media("video");
+                self.open_call(sid.clone(), chat.clone(), false, video)
+                    .await;
                 self.calls.now.as_mut().unwrap().full = Some(from.clone());
                 if take {
                     self.pick_up().await;
                     return true;
                 }
-                system::ring(&id, &self.title(&id));
+                system::ring(&id, &self.title(&id), video);
                 if !cfg!(target_os = "android") {
                     system::call_on(&self.calls.now.as_ref().unwrap().mixer);
                 }
@@ -546,6 +616,7 @@ impl Session {
                 servers,
                 call.mixer.clone(),
                 packets,
+                call.lens.clone().zip(call.frames.take()),
                 move |said| {
                     let _ = inner.send(Inner::Media(sid.clone(), said));
                 },
@@ -581,6 +652,9 @@ impl Session {
                     return self.broken("failed-application").await;
                 };
                 side.name = call.name.clone();
+                if let (Some(video), Some(name)) = (&mut side.video, &call.film) {
+                    video.name = name.clone();
+                }
                 let action = if call.out {
                     "session-initiate"
                 } else {
@@ -685,6 +759,7 @@ impl Session {
             payload: None,
         };
         self.send(fine).await;
+        let mut plain = false;
         let call = self.calls.now.as_mut().unwrap();
         match action {
             "session-initiate" | "session-accept" => {
@@ -698,10 +773,16 @@ impl Session {
                 };
                 if offer {
                     call.name = side.name.clone();
+                    call.film = side.video.as_ref().map(|v| v.name.clone());
                 }
                 // İkinci bir teklif kabul edilmez.
                 call.agreed = true;
                 call.work.push(Do::Remote(side.to_sdp(), offer));
+                // Karşı taraf görüntüyü almadı veya açamayacağımız türde gönderiyor.
+                if side.video.is_none() && call.lens.is_some() {
+                    Self::close_lens(call);
+                    plain = true;
+                }
             }
             "transport-info" => {}
             "session-terminate" => {
@@ -743,6 +824,11 @@ impl Session {
             call.found += 1;
             call::trace(|| format!("karşı adres: {}", call::kind(&line)));
             call.work.push(Do::Candidate(line));
+        }
+        if plain {
+            self.emit
+                .failed("Karşı taraf görüntülü aramayı desteklemiyor, sesle sürüyor.");
+            self.show_call();
         }
         self.drive();
     }

@@ -26,7 +26,7 @@ import android.os.PowerManager;
 public final class LinkService extends Service {
     static { System.loadLibrary("turna"); }
     private static final String LINK = "link", CHATS = "chats", GROUPS = "groups", CALLS = "calls";
-    private static final int RATE = 48000, STEP = 480, SPECIAL = 1 << 30, MIC = 1 << 7;
+    private static final int RATE = 48000, STEP = 480, SPECIAL = 1 << 30, MIC = 1 << 7, CAMERA = 1 << 6;
 
     private native void bind();
     private native void unbind();
@@ -56,24 +56,25 @@ public final class LinkService extends Service {
         manager.createNotificationChannel(calls);
         bind();
     }
-    /** Kalıcı bildirim. Mikrofon türü yalnız konuşma sürerken açıktır. */
-    private void front(boolean mic) {
+    /** Kalıcı bildirim. Mikrofon ve kamera türü yalnız kullanılırken açıktır. */
+    private void front() {
+        int use = (mic != null ? MIC : 0) | (lens != null ? CAMERA : 0);
         Notification.Builder ongoing = new Notification.Builder(this, LINK)
                 .setSmallIcon(R.drawable.notify)
-                .setContentTitle(talking ? "Sesli arama sürüyor" : "Turna mesajlarını bekliyor")
+                .setContentTitle(talking ? "Arama sürüyor" : "Turna mesajlarını bekliyor")
                 .setContentIntent(launch(""))
                 .setOngoing(true);
         if (talking) ongoing.addAction(new Notification.Action.Builder(null, "Aramayı bitir", hangIntent()).build());
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, ongoing.build(), mic ? SPECIAL | MIC : SPECIAL);
+            startForeground(1, ongoing.build(), SPECIAL | use);
         } else if (Build.VERSION.SDK_INT >= 30) {
-            startForeground(1, ongoing.build(), mic ? MIC : 0);
+            startForeground(1, ongoing.build(), use);
         } else {
             startForeground(1, ongoing.build());
         }
     }
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        front(mic != null);
+        front();
         if (intent != null && "hang".equals(intent.getAction())) {
             hang();
             return START_STICKY;
@@ -117,7 +118,7 @@ public final class LinkService extends Service {
         return PendingIntent.getForegroundService(this, 1,
                 new Intent(this, LinkService.class).setAction("hang"), PendingIntent.FLAG_IMMUTABLE);
     }
-    public void ring(String chat, String title) {
+    public void ring(String chat, String title, boolean video) {
         Intent open = new Intent(this, MainActivity.class)
                 .setData(Uri.fromParts("turna-yanit", chat, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -128,7 +129,7 @@ public final class LinkService extends Service {
                 .setSmallIcon(R.drawable.notify)
                 .setColor(0xff103e40)
                 .setContentTitle(title)
-                .setContentText("Sesli arama")
+                .setContentText(video ? "Görüntülü arama" : "Sesli arama")
                 .setCategory(Notification.CATEGORY_CALL)
                 .setContentIntent(launch(chat))
                 .setFullScreenIntent(launch(chat), true)
@@ -157,7 +158,7 @@ public final class LinkService extends Service {
     public synchronized void callOn() {
         if (talking) return;
         talking = true;
-        front(false);
+        front();
         AudioManager audio = getSystemService(AudioManager.class);
         AudioAttributes kind = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -200,7 +201,7 @@ public final class LinkService extends Service {
         if (!talking || mic != null) return;
         mic = new Thread(this::listen, "mikrofon");
         try {
-            front(true);
+            front();
         } catch (RuntimeException e) {
             // Uygulama arka plandayken mikrofon türüne geçilemeyebilir, ses yine de denenir.
             android.util.Log.w("Turna", "Mikrofon servisi açılamadı", e);
@@ -253,11 +254,56 @@ public final class LinkService extends Service {
             awake.release();
             if (near != null) near.release();
             near = null;
-            front(false);
+            front();
         }
         for (Thread t : threads) {
             try { if (t != null) t.join(500); } catch (InterruptedException e) { return; }
         }
+    }
+    /** Açık kamera ve görüntülü konuşurken ekranı açık tutan kilit. */
+    private Lens lens;
+    private PowerManager.WakeLock lit;
+
+    public synchronized void film(boolean front) {
+        if (lens == null) lens = new Lens(this);
+        try {
+            front();
+        } catch (RuntimeException e) {
+            // İzin yoksa veya uygulama arkadaysa kamera türüne geçilmez, kameranın kendi hatası bildirilir.
+            android.util.Log.w("Turna", "Kamera servisi açılamadı", e);
+        }
+        lens.open(front);
+    }
+    public void filmOff() {
+        Lens old;
+        synchronized (this) {
+            old = lens;
+            lens = null;
+        }
+        if (old == null) return;
+        old.close();
+        front();
+    }
+    /** Karşı tarafın görüntüsünü çözer. */
+    public void watch() {
+        new Thread(() -> {
+            Lens.watch();
+            synchronized (this) {
+                if (lit != null && !Lens.watching()) {
+                    lit.release();
+                    lit = null;
+                }
+            }
+        }, "goruntu").start();
+    }
+    /** Görüntülü konuşma: ekran kulakta kapanmaz, kendiliğinden sönmez. */
+    @SuppressWarnings("deprecation")
+    public synchronized void look() {
+        if (near != null) near.release();
+        near = null;
+        if (lit != null) return;
+        lit = getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "turna:ekran");
+        lit.acquire(6 * 3600 * 1000L);
     }
     public void finish() { stopSelf(); }
 }

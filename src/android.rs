@@ -1,14 +1,15 @@
 //! Java katmanı (MainActivity, LinkService) ile bağlantı.
 use crate::{
     call::Mixer,
+    lens::{Frame, Lens, Plane},
     net::Sound,
     shared::{Signal, signal},
     voice::Audio,
 };
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JClass, JObject, JShortArray, JString, JValue},
-    sys::jboolean,
+    objects::{GlobalRef, JByteArray, JByteBuffer, JClass, JObject, JShortArray, JString, JValue},
+    sys::{jboolean, jint},
 };
 use std::{
     path::PathBuf,
@@ -147,13 +148,14 @@ fn serve(name: &str) {
         log(call(&service, name, "()V", &[]));
     }
 }
-pub fn ring(chat: &str, title: &str) {
+pub fn ring(chat: &str, title: &str, video: bool) {
     let Some(service) = service() else { return };
     log(with_env(&service, |env, object| {
         let chat = env.new_string(chat)?;
         let title = env.new_string(title)?;
-        let args = [(&chat).into(), (&title).into()];
-        let signature = "(Ljava/lang/String;Ljava/lang/String;)V";
+        let video = JValue::Bool(video as u8);
+        let args = [(&chat).into(), (&title).into(), video];
+        let signature = "(Ljava/lang/String;Ljava/lang/String;Z)V";
         env.call_method(object, "ring", signature, &args)?;
         Ok(())
     }));
@@ -164,6 +166,9 @@ pub fn ring_off() {
 pub fn call_on(mixer: &Arc<Mixer>) {
     *LINE.lock().unwrap() = Some(mixer.clone());
     serve("callOn");
+    if view().is_some_and(|l| !l.closed()) {
+        serve("look");
+    }
 }
 pub fn call_mic() {
     serve("callMic");
@@ -179,8 +184,193 @@ pub fn loud(on: bool) {
         log(call(&service, "loud", "(Z)V", &[JValue::Bool(on as u8)]));
     }
 }
-pub fn allow_mic(app: &Context) {
-    log(call(app, "allowMic", "()V", &[]));
+pub fn allow_mic(app: &Context, camera: bool) {
+    let camera = JValue::Bool(camera as u8);
+    log(call(app, "allowMic", "(Z)V", &[camera]));
+}
+/// Süren görüntülü arama, kodlayıcıya verilecek kare ve kodlayıcının ayarları (SPS, PPS).
+static VIEW: Mutex<Option<Arc<Lens>>> = Mutex::new(None);
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+static SETTINGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+fn view() -> Option<Arc<Lens>> {
+    VIEW.lock().unwrap().clone()
+}
+/// Gelen görüntüyü çözecek iş parçacığını başlatır.
+pub fn watch(lens: &Arc<Lens>) {
+    *VIEW.lock().unwrap() = Some(lens.clone());
+    serve("watch");
+}
+pub fn film(lens: &Arc<Lens>, front: bool) {
+    *VIEW.lock().unwrap() = Some(lens.clone());
+    if let Some(service) = service() {
+        log(call(&service, "film", "(Z)V", &[JValue::Bool(front as u8)]));
+    }
+}
+pub fn film_off() {
+    serve("filmOff");
+    *FRAME.lock().unwrap() = None;
+}
+/// Java tamponunun yeri ve boyu. Yalnız çağrı sürerken geçerlidir.
+fn place(env: &JNIEnv, buffer: &JByteBuffer) -> Option<(*mut u8, usize)> {
+    let from = env.get_direct_buffer_address(buffer).ok()?;
+    let size = env.get_direct_buffer_capacity(buffer).ok()?;
+    (!from.is_null()).then_some((from, size))
+}
+/// Renk düzlemleri aynı belleği paylaşabilir, okurken değiştirilmez.
+fn bytes<'a>(env: &JNIEnv, buffer: &'a JByteBuffer) -> Option<&'a [u8]> {
+    let (from, size) = place(env, buffer)?;
+    Some(unsafe { std::slice::from_raw_parts(from, size) })
+}
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_filmed(
+    env: JNIEnv,
+    _: JClass,
+    y: JByteBuffer,
+    u: JByteBuffer,
+    v: JByteBuffer,
+    row: jint,
+    half: jint,
+    step: jint,
+    wide: jint,
+    high: jint,
+    turn: jint,
+) -> jint {
+    let (row, half, step) = (row as usize, half as usize, step as usize);
+    let frame = (|| {
+        let all = [
+            Plane(bytes(&env, &y)?, row, 1),
+            Plane(bytes(&env, &u)?, half, step),
+            Plane(bytes(&env, &v)?, half, step),
+        ];
+        Frame::from_planes(wide as usize, high as usize, all, turn as u32)
+    })();
+    let (Some(frame), Some(lens)) = (frame, view()) else {
+        return 0;
+    };
+    if !lens.preview(&frame) {
+        return 0;
+    }
+    let size = (frame.wide << 16 | frame.high) as jint;
+    *FRAME.lock().unwrap() = Some(frame);
+    size
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_fill(
+    env: JNIEnv,
+    _: JClass,
+    y: JByteBuffer,
+    u: JByteBuffer,
+    v: JByteBuffer,
+    row: jint,
+    half: jint,
+    step: jint,
+) -> jboolean {
+    let Some(frame) = FRAME.lock().unwrap().take() else {
+        return 0;
+    };
+    let (row, half, step) = (row as usize, half as usize, step as usize);
+    let places = [(&y, row, 1), (&u, half, step), (&v, half, step)];
+    let done = places.iter().enumerate().all(|(n, (buffer, row, step))| {
+        place(&env, buffer).is_some_and(|(to, size)| {
+            // Düzlemler sırayla yazılır, aynı anda tek dilim açıktır.
+            let to = unsafe { std::slice::from_raw_parts_mut(to, size) };
+            frame.write(n, to, *row, *step)
+        })
+    });
+    done as jboolean
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_wish(_: JNIEnv, _: JClass) -> jint {
+    let (rate, key) = view().map_or((300_000, false), |l| l.wish());
+    if key { -(rate as jint) } else { rate as jint }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_coded(
+    env: JNIEnv,
+    _: JClass,
+    data: JByteBuffer,
+    from: jint,
+    size: jint,
+    settings: jboolean,
+    key: jboolean,
+) {
+    let Some(data) = bytes(&env, &data) else {
+        return;
+    };
+    let (from, size) = (from as usize, size as usize);
+    let Some(data) = data.get(from..from + size) else {
+        return;
+    };
+    let mut known = SETTINGS.lock().unwrap();
+    if settings != 0 {
+        *known = data.into();
+    } else if let Some(lens) = view() {
+        // Karşı taraf sonradan açılan görüntüyü ancak ayarlarla birlikte çözer.
+        let mut out = if key != 0 { known.clone() } else { vec![] };
+        out.extend_from_slice(data);
+        lens.send(out.into());
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_next<'a>(
+    env: JNIEnv<'a>,
+    _: JClass,
+) -> JByteArray<'a> {
+    let data = match view().map(|l| l.next(std::time::Duration::from_millis(100))) {
+        Some(Ok(data)) => data.unwrap_or_default(),
+        // Aynı anda başlayan yeni arama silinmez.
+        _ => {
+            let mut view = VIEW.lock().unwrap();
+            if view.as_ref().is_some_and(|l| l.closed()) {
+                *view = None;
+            }
+            return JByteArray::default();
+        }
+    };
+    env.byte_array_from_slice(&data).unwrap_or_default()
+}
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_watched(
+    env: JNIEnv,
+    _: JClass,
+    y: JByteBuffer,
+    u: JByteBuffer,
+    v: JByteBuffer,
+    row: jint,
+    half: jint,
+    step: jint,
+    wide: jint,
+    high: jint,
+) {
+    let (row, half, step) = (row as usize, half as usize, step as usize);
+    let frame = (|| {
+        let all = [
+            Plane(bytes(&env, &y)?, row, 1),
+            Plane(bytes(&env, &u)?, half, step),
+            Plane(bytes(&env, &v)?, half, step),
+        ];
+        Frame::from_planes(wide as usize, high as usize, all, 0)
+    })();
+    if let (Some(frame), Some(lens)) = (frame, view()) {
+        lens.watched(&frame);
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_failed(_: JNIEnv, _: JClass) {
+    if let Some(lens) = view() {
+        lens.failed();
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_Lens_blind(_: JNIEnv, _: JClass) {
+    if let Some(lens) = view().filter(|l| l.on()) {
+        lens.turn_on(false);
+        signal(Signal::CallSound(
+            "Kamera açılamadı. Turna'nın kamera iznini kontrol et.",
+        ));
+    }
 }
 #[unsafe(no_mangle)]
 extern "system" fn Java_dev_padros_turna_LinkService_hang(_: JNIEnv, _: JObject) {

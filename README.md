@@ -13,7 +13,7 @@
   <a href="https://github.com/Padrosum/turna/releases/latest">Sürüm notları</a>
 </p>
 
-Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini sesli arayabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
+Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini sesli ve görüntülü arayabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
 
 <p align="center">
   <img src="docs/chat.png" width="49%" alt="Aydınlık temada solda sohbet listesi, sağda Ada ile şifreli sohbet">
@@ -39,7 +39,7 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini s
 - **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
 - **Dosya ve video gönder.** Ataşa dokun, 100 MB’a kadar her tür dosyayı seç. Gelen dosya İndirilenler’e kaydedilir ve oradan açılır.
 - **Sesli mesaj gönder.** Mikrofona dokun, konuş, istersen önce dinle, sonra gönder. Gelen sesli mesaj sohbetin içinde çalar.
-- **Sesli ara.** Sohbetin üstündeki telefona dokun. Ayrıntısı [Sesli arama](#sesli-arama) bölümünde.
+- **Sesli veya görüntülü ara.** Sohbetin üstündeki telefona ya da kameraya dokun. Ayrıntısı [Sesli arama](#sesli-arama) ve [Görüntülü arama](#görüntülü-arama) bölümlerinde.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
 - **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
@@ -82,7 +82,21 @@ Bir kişinin sohbetini açıp sağ üstteki telefona dokun. Arama sürerken üst
 - **Farklı ağlarda sunucunun yardımı gerekebilir.** Örneğin biriniz mobil verideyken bağlantı, sunucunda arama aktarıcısı (STUN/TURN) yoksa kurulamayabilir. TurnaChat’te bu aktarıcı var.
 - **Linux’ta** ses için `pacat` gerekir: Ubuntu ve Debian’da `pulseaudio-utils`, Arch’ta `libpulse` paketi.
 
-Turna, Conversations ve Dino’nun da kullandığı arama standardını (Jingle) konuşur. Bu iki uygulamayla arama henüz denenmedi. Görüntülü arama ve grup araması yok.
+Turna, Conversations ve Dino’nun da kullandığı arama standardını (Jingle) konuşur. Bu iki uygulamayla arama henüz denenmedi. Grup araması yok.
+
+## Görüntülü arama
+
+Sohbetin sağ üstündeki kameraya dokun. Karşı taraf yanıtlayana kadar yalnız kendini görürsün, görüntün ancak bağlantı kurulunca gider.
+
+- **Görüntülü gelen aramayı** kamerayla veya yalnız sesle yanıtlayabilirsin. Bildirimdeki “Yanıtla” kamerayı da açar.
+- **Kameranı arama sürerken** kapatıp açabilirsin. Telefonda ön ve arka kamera arasında geçebilirsin.
+- **Sol üstteki ok** görüntüyü küçültür, sohbete dönersin. Üstteki çubuğa dokununca geri gelir.
+- **Sesli arama sonradan görüntülüye çevrilemez.** Kapatıp kamerayla yeniden ara.
+- **Kalite bağlantıya göre değişir.** En çok 640×480 ve saniyede 20 karedir. Bir saatlik görüşme her yönde yaklaşık 550 MB’a kadar veri harcar.
+- **Karşı tarafın Turna’sı eskiyse** görüntülü araman çalmaz. Ya güncellemesini iste ya da sesli ara.
+- **Linux’ta** kamera için `ffmpeg` gerekir.
+
+Karşıdaki uygulama H.264 konuşmuyorsa veya görüntü akışını önceden bildirmiyorsa arama yalnız sesle sürer.
 
 ## Sohbet geçmişi ve yedek
 

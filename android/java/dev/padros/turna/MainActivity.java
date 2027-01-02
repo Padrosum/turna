@@ -189,13 +189,15 @@ public final class MainActivity extends NativeActivity {
     private MediaPlayer player;
     private AudioFocusRequest focus;
 
-    public void allowMic() {
+    /** Arama için eksik izinleri sorar. Kamera verilmese de arama sesle başlar. */
+    public void allowMic(boolean camera) {
         runOnUiThread(() -> {
-            if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) {
-                mic(true);
-            } else {
-                requestPermissions(new String[] {"android.permission.RECORD_AUDIO"}, CALL);
+            java.util.List<String> lacks = new java.util.ArrayList<>();
+            for (String name : new String[] {"android.permission.RECORD_AUDIO", "android.permission.CAMERA"}) {
+                boolean needed = camera || !name.endsWith("CAMERA");
+                if (needed && checkSelfPermission(name) != 0) lacks.add(name);
             }
+            if (lacks.isEmpty()) mic(true); else requestPermissions(lacks.toArray(new String[0]), CALL);
         });
     }
     public void record() {
@@ -210,7 +212,7 @@ public final class MainActivity extends NativeActivity {
     }
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request, names, results);
-        if (request == CALL) mic(results.length > 0 && results[0] == 0);
+        if (request == CALL) mic(checkSelfPermission("android.permission.RECORD_AUDIO") == 0);
         if (request != MIC || !asking) return;
         asking = false;
         if (results.length > 0 && results[0] == 0) startRecord(); else audio(DENIED, 0, 0);

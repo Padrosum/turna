@@ -25,8 +25,7 @@ pub enum Signal {
     /// Gelen arama bildirimden yanıtlandı.
     #[cfg_attr(test, allow(dead_code))]
     PickUp(String),
-    /// Aramanın ses aygıtı açılamadı.
-    #[cfg(not(target_os = "android"))]
+    /// Aramanın ses aygıtı veya kamerası açılamadı.
     CallSound(&'static str),
     #[cfg(not(target_os = "android"))]
     Quit,
@@ -54,6 +53,7 @@ pub fn on_tick(tick: impl Fn() + 'static) {
 pub fn ui_closed() {
     ALIVE.store(false, Ordering::SeqCst);
     TICK.take();
+    PAINT.take();
 }
 pub fn wake() {
     // Arka planda arayüz yoksa kuyruk, uygulama açılınca okunur.
@@ -66,6 +66,28 @@ pub fn wake() {
             tick();
         }
     });
+}
+thread_local! {
+    static PAINT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+static PAINTING: AtomicBool = AtomicBool::new(false);
+/// Görüntülü aramanın karesini çizen işleyici. Saniyede onlarca kez çalışır, başka iş yapmaz.
+pub fn on_paint(paint: impl Fn() + 'static) {
+    PAINT.set(Some(Rc::new(paint)));
+}
+pub fn paint() {
+    if !ALIVE.load(Ordering::SeqCst) || PAINTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let sent = slint::invoke_from_event_loop(|| {
+        PAINTING.store(false, Ordering::SeqCst);
+        if let Some(paint) = PAINT.with_borrow(Clone::clone) {
+            paint();
+        }
+    });
+    if sent.is_err() {
+        PAINTING.store(false, Ordering::SeqCst);
+    }
 }
 pub fn signal(signal: Signal) {
     SIGNALS.lock().unwrap().push(signal);

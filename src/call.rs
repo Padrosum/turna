@@ -1,9 +1,10 @@
 //! Sesli aramanın sesi (Opus, sıralama, yankı giderme) ve taşıması (ICE, DTLS-SRTP).
+use crate::lens::{Coded, Lens};
 use bytes::Bytes;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
@@ -15,16 +16,28 @@ use webrtc::{
     ice::network_type::NetworkType,
     ice_transport::{ice_candidate::RTCIceCandidateInit, ice_server::RTCIceServer},
     interceptor::registry::Registry,
-    media::Sample,
+    media::{Sample, io::sample_builder::SampleBuilder},
     peer_connection::{
         RTCPeerConnection, configuration::RTCConfiguration,
         peer_connection_state::RTCPeerConnectionState as Link,
         sdp::session_description::RTCSessionDescription,
     },
-    rtp_transceiver::rtp_codec::{
-        RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType::Audio,
+    rtcp::{
+        payload_feedbacks::{
+            full_intra_request::FullIntraRequest, picture_loss_indication::PictureLossIndication,
+        },
+        receiver_report::ReceiverReport,
     },
-    track::track_local::track_local_static_sample::TrackLocalStaticSample,
+    rtp::codecs::h264::H264Packet,
+    rtp_transceiver::RTCPFeedback,
+    rtp_transceiver::rtp_codec::{
+        RTCRtpCodecCapability, RTCRtpCodecParameters,
+        RTPCodecType::{Audio, Video},
+    },
+    rtp_transceiver::rtp_sender::RTCRtpSender,
+    track::{
+        track_local::track_local_static_sample::TrackLocalStaticSample, track_remote::TrackRemote,
+    },
 };
 
 pub const RATE: usize = 48_000;
@@ -517,17 +530,20 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             .unwrap()
     })
 }
+/// Görüntülü aramanın görüntüsü ve gönderilecek kareleri.
+pub type Picture = (Arc<Lens>, mpsc::Receiver<Coded>);
 /// Bağlantıyı başlatır. Dönen kanal bırakılınca bağlantı kapanır.
 pub fn start(
     servers: Vec<RTCIceServer>,
     mixer: Arc<Mixer>,
     packets: mpsc::Receiver<Bytes>,
+    video: Option<Picture>,
     said: impl Fn(Said) + Send + Sync + 'static,
 ) -> mpsc::UnboundedSender<Do> {
     let (tx, rx) = mpsc::unbounded_channel();
     let said = Arc::new(said);
     runtime().spawn(async move {
-        if let Err(e) = carry(servers, mixer, packets, rx, said.clone()).await {
+        if let Err(e) = carry(servers, mixer, packets, video, rx, said.clone()).await {
             eprintln!("Turna: arama bağlantısı: {e}");
             said(Said::Down);
         }
@@ -543,7 +559,25 @@ fn codec() -> RTCRtpCodecCapability {
         rtcp_feedback: vec![],
     }
 }
-async fn connection(servers: Vec<RTCIceServer>) -> webrtc::error::Result<RTCPeerConnection> {
+fn video_codec() -> RTCRtpCodecCapability {
+    RTCRtpCodecCapability {
+        mime_type: media_engine::MIME_TYPE_H264.into(),
+        clock_rate: 90_000,
+        channels: 0,
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+            .into(),
+        rtcp_feedback: [("nack", ""), ("nack", "pli"), ("ccm", "fir")]
+            .map(|(typ, parameter)| RTCPFeedback {
+                typ: typ.into(),
+                parameter: parameter.into(),
+            })
+            .into(),
+    }
+}
+async fn connection(
+    servers: Vec<RTCIceServer>,
+    video: bool,
+) -> webrtc::error::Result<RTCPeerConnection> {
     let mut media = media_engine::MediaEngine::default();
     let opus = RTCRtpCodecParameters {
         capability: codec(),
@@ -551,6 +585,16 @@ async fn connection(servers: Vec<RTCIceServer>) -> webrtc::error::Result<RTCPeer
         ..Default::default()
     };
     media.register_codec(opus, Audio)?;
+    let mut reports = interceptor_registry::configure_rtcp_reports(Registry::new());
+    if video {
+        let h264 = RTCRtpCodecParameters {
+            capability: video_codec(),
+            payload_type: 102,
+            ..Default::default()
+        };
+        media.register_codec(h264, Video)?;
+        reports = interceptor_registry::configure_nack(reports, &mut media);
+    }
     let mut settings = SettingEngine::default();
     settings.set_network_types(vec![NetworkType::Udp4, NetworkType::Udp6]);
     settings.set_ice_timeouts(
@@ -564,7 +608,6 @@ async fn connection(servers: Vec<RTCIceServer>) -> webrtc::error::Result<RTCPeer
             .iter()
             .any(|p| name.starts_with(p))
     }));
-    let reports = interceptor_registry::configure_rtcp_reports(Registry::new());
     APIBuilder::new()
         .with_media_engine(media)
         .with_interceptor_registry(reports)
@@ -587,10 +630,12 @@ async fn carry(
     servers: Vec<RTCIceServer>,
     mixer: Arc<Mixer>,
     mut packets: mpsc::Receiver<Bytes>,
+    video: Option<Picture>,
     mut work: mpsc::UnboundedReceiver<Do>,
     said: Arc<impl Fn(Said) + Send + Sync + 'static>,
 ) -> webrtc::error::Result<()> {
-    let pc = connection(servers).await?;
+    let pc = Arc::new(connection(servers, video.is_some()).await?);
+    let (lens, mut frames) = video.unzip();
     let result = async {
         let track = Arc::new(TrackLocalStaticSample::new(
             codec(),
@@ -600,6 +645,17 @@ async fn carry(
         let sender = pc.add_track(track.clone()).await?;
         // Okunmayan RTCP raporları birikmesin.
         tokio::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
+        let mut film = None;
+        if let Some(lens) = &lens {
+            let track = Arc::new(TrackLocalStaticSample::new(
+                video_codec(),
+                "goruntu".into(),
+                "turna".into(),
+            ));
+            let sender = pc.add_track(track.clone()).await?;
+            tokio::spawn(obey(sender, lens.clone()));
+            film = Some(track);
+        }
         let tell = said.clone();
         pc.on_ice_candidate(Box::new(move |found| {
             if let Some(line) = found.and_then(|c| c.to_json().ok()) {
@@ -607,7 +663,7 @@ async fn carry(
             }
             Box::pin(async {})
         }));
-        let tell = said.clone();
+        let (tell, eye) = (said.clone(), lens.clone());
         pc.on_ice_connection_state_change(Box::new(|state| {
             trace(|| format!("ICE {state}"));
             Box::pin(async {})
@@ -615,7 +671,12 @@ async fn carry(
         pc.on_peer_connection_state_change(Box::new(move |state| {
             trace(|| format!("bağlantı {state}"));
             match state {
-                Link::Connected => tell(Said::Up),
+                Link::Connected => {
+                    if let Some(eye) = &eye {
+                        eye.refresh();
+                    }
+                    tell(Said::Up)
+                }
                 Link::Disconnected => tell(Said::Weak),
                 Link::Failed | Link::Closed => tell(Said::Down),
                 _ => {}
@@ -623,10 +684,21 @@ async fn carry(
             Box::pin(async {})
         }));
         let ear = mixer.clone();
+        let (weak, eye) = (Arc::downgrade(&pc), lens.clone());
         pc.on_track(Box::new(move |track, _, _| {
+            if track.kind() == Video {
+                if let Some(eye) = &eye {
+                    tokio::spawn(see(track, eye.clone(), weak.clone()));
+                }
+                return Box::pin(async {});
+            }
             let ear = ear.clone();
             tokio::spawn(async move {
                 while let Ok((packet, _)) = track.read_rtp().await {
+                    // Numarası bildirilmeyen bir görüntü de ses diye gelebilir.
+                    if track.codec().capability.mime_type != media_engine::MIME_TYPE_OPUS {
+                        continue;
+                    }
                     ear.received(packet.header.sequence_number, packet.payload);
                 }
             });
@@ -668,12 +740,65 @@ async fn carry(
                     let sample = Sample { data, duration, ..Default::default() };
                     let _ = track.write_sample(&sample).await;
                 }
+                Some((data, duration)) = async {
+                    match &mut frames {
+                        Some(frames) => frames.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let sample = Sample { data, duration, ..Default::default() };
+                    if let Some(film) = &film {
+                        let _ = film.write_sample(&sample).await;
+                    }
+                }
             }
         }
     }
     .await;
     let _ = pc.close().await;
     result
+}
+/// Karşı tarafın görüntümüz hakkındaki isteklerine uyar: tam kare ve hız.
+async fn obey(sender: Arc<RTCRtpSender>, lens: Arc<Lens>) {
+    let own = sender.get_parameters().await;
+    let own = own.encodings.first().map(|e| e.ssrc);
+    while let Ok((packets, _)) = sender.read_rtcp().await {
+        for packet in packets {
+            let packet = packet.as_any();
+            if packet.is::<PictureLossIndication>() || packet.is::<FullIntraRequest>() {
+                lens.refresh();
+            } else if let Some(report) = packet.downcast_ref::<ReceiverReport>()
+                && let Some(ours) = report.reports.iter().find(|r| Some(r.ssrc) == own)
+            {
+                lens.loss(ours.fraction_lost as f32 / 256.);
+            }
+        }
+    }
+}
+/// Gelen paketlerden kareleri kurar. Bozulunca karşıdan tam kare ister.
+async fn see(track: Arc<TrackRemote>, lens: Arc<Lens>, pc: Weak<RTCPeerConnection>) {
+    let late = Duration::from_millis(250);
+    let mut builder =
+        SampleBuilder::new(256, H264Packet::default(), 90_000).with_max_time_delay(late);
+    let mut tick = tokio::time::interval(Duration::from_millis(400));
+    loop {
+        tokio::select! {
+            packet = track.read_rtp() => {
+                let Ok((packet, _)) = packet else { return };
+                builder.push(packet);
+                while let Some(sample) = builder.pop() {
+                    lens.arrived(sample.data, sample.prev_dropped_packets > 0);
+                }
+            }
+            _ = tick.tick() => {
+                let Some(pc) = pc.upgrade() else { return };
+                if lens.lacks() {
+                    let ask = PictureLossIndication { sender_ssrc: 0, media_ssrc: track.ssrc() };
+                    let _ = pc.write_rtcp(&[Box::new(ask)]).await;
+                }
+            }
+        }
+    }
 }
 /// Açılamayan tek bir adres aramayı bitirmez.
 async fn add(pc: &RTCPeerConnection, line: String) {
@@ -695,9 +820,10 @@ pub mod fake {
     use std::time::Instant;
     /// Son duyulan seslerin gücü.
     pub static LEVELS: Mutex<Vec<(usize, f64)>> = Mutex::new(vec![]);
+    pub use crate::lens::fake::{film, film_off};
     pub fn call_mic() {}
     pub fn call_off() {}
-    pub fn ring(_chat: &str, _title: &str) {}
+    pub fn ring(_chat: &str, _title: &str, _video: bool) {}
     pub fn ring_off() {}
     pub fn call_on(mixer: &Arc<Mixer>) {
         if Arc::weak_count(mixer) > 0 {
@@ -895,7 +1021,7 @@ mod tests {
         let end = |n: usize| {
             let (mixer, packets) = Mixer::new(Tone::Voice);
             let tell = tell.clone();
-            let to = start(servers(), mixer.clone(), packets, move |said| {
+            let to = start(servers(), mixer.clone(), packets, None, move |said| {
                 let _ = tell.send((n, said));
             });
             (mixer, to)

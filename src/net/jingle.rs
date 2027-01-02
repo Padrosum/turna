@@ -8,6 +8,7 @@ pub(super) const RTP: &str = "urn:xmpp:jingle:apps:rtp:1";
 pub(super) const ICE: &str = "urn:xmpp:jingle:transports:ice-udp:1";
 pub(super) const DTLS: &str = "urn:xmpp:jingle:apps:dtls:0";
 const SOURCE: &str = "urn:xmpp:jingle:apps:rtp:ssma:0";
+const FEEDBACK: &str = "urn:xmpp:jingle:apps:rtp:rtcp-fb:0";
 const GROUP: &str = "urn:xmpp:jingle:apps:grouping:0";
 
 /// Satır sonu veya boşluk taşıyan değer SDP'ye yeni satır ekleyebilirdi.
@@ -17,7 +18,17 @@ fn token(text: &str) -> Option<String> {
     (!text.is_empty() && text.len() <= 256 && text.chars().all(fine)).then(|| text.to_owned())
 }
 
-/// Sesli aramanın bir tarafı.
+/// Görüntünün tarifi. SDP'de hep `1` adlı ikinci bölümdür.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Video {
+    pub name: String,
+    /// H.264'ün numarası, ayarları ve desteklenen geri bildirimler.
+    kind: u8,
+    settings: Vec<(String, String)>,
+    replies: Vec<(String, String)>,
+    source: Option<(u32, String)>,
+}
+/// Aramanın bir tarafı.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Side {
     /// Jingle içeriğinin adı. SDP'de hep `0` kullanılır.
@@ -30,18 +41,127 @@ pub(super) struct Side {
     kind: u8,
     settings: Vec<(String, String)>,
     source: Option<(u32, String)>,
+    pub video: Option<Video>,
+}
+fn settings_of(part: &str, kind: &str) -> Vec<(String, String)> {
+    let key = format!("a=fmtp:{kind} ");
+    let line = part.lines().find_map(|l| l.strip_prefix(&key));
+    let all = line.unwrap_or_default().trim().split(';');
+    let all = all.filter_map(|s| s.split_once('='));
+    all.map(|(k, v)| (k.into(), v.into())).collect()
+}
+fn source_of(part: &str) -> Option<(u32, String)> {
+    let line = part.lines().find_map(|l| l.strip_prefix("a=ssrc:"))?;
+    let (id, rest) = line.trim().split_once(' ')?;
+    Some((id.parse().ok()?, rest.strip_prefix("cname:")?.to_owned()))
+}
+impl Video {
+    fn from_sdp(part: &str) -> Option<Self> {
+        // Reddedilen bölümün kapısı 0'dır.
+        if part.starts_with("0 ") {
+            return None;
+        }
+        let map = part.lines().find(|l| l.contains(" H264/90000"))?;
+        let kind = map.strip_prefix("a=rtpmap:")?.split(' ').next()?;
+        let key = format!("a=rtcp-fb:{kind} ");
+        let replies = part.lines().filter_map(|l| l.strip_prefix(&key));
+        let replies = replies.map(|r| r.trim().split_once(' ').unwrap_or((r.trim(), "")));
+        Some(Self {
+            name: "1".into(),
+            kind: kind.parse().ok()?,
+            settings: settings_of(part, kind),
+            replies: replies.map(|(a, b)| (a.into(), b.into())).collect(),
+            source: source_of(part),
+        })
+    }
+    fn from_xml(content: &Element) -> Option<Self> {
+        let description = content.get_child("description", RTP)?;
+        // Turna yalnız temel profili ve parçalı paketlemeyi konuşur.
+        let fits = |settings: &[(String, String)]| {
+            let has = |name: &str, start: &str| {
+                let mut all = settings.iter();
+                all.any(|(k, v)| k == name && v.to_lowercase().starts_with(start))
+            };
+            has("packetization-mode", "1") && has("profile-level-id", "42")
+        };
+        let kinds = description.children().filter(|p| {
+            p.is("payload-type", RTP)
+                && p.attr("name")
+                    .is_some_and(|n| n.eq_ignore_ascii_case("h264"))
+        });
+        let (kind, settings) = kinds
+            .map(|p| (p, parameters(p)))
+            .find(|(_, settings)| fits(settings))?;
+        let replies = kind.children().filter(|r| r.is("rtcp-fb", FEEDBACK));
+        let replies = replies.filter_map(|r| {
+            let sub = r.attr("subtype").map_or(Some(String::new()), token)?;
+            let it = (r.attr("type")?, sub);
+            let known = [("nack", ""), ("nack", "pli"), ("ccm", "fir")];
+            known
+                .contains(&(it.0, &it.1))
+                .then(|| (it.0.to_owned(), it.1))
+        });
+        Some(Self {
+            name: content.attr("name")?.to_owned(),
+            kind: kind.attr("id")?.parse().ok().filter(|k| *k < 128)?,
+            settings,
+            replies: replies.take(8).collect(),
+            source: source_in(description, "goruntu"),
+        })
+    }
+    fn lines(&self) -> Vec<String> {
+        let kind = self.kind;
+        let mut lines = vec![format!("a=rtpmap:{kind} H264/90000")];
+        let settings = self.settings.iter().map(|(k, v)| format!("{k}={v}"));
+        let settings = settings.collect::<Vec<_>>().join(";");
+        lines.push(format!("a=fmtp:{kind} {settings}"));
+        for (what, sub) in &self.replies {
+            lines.push(format!("a=rtcp-fb:{kind} {what} {sub}").trim_end().into());
+        }
+        if let Some((id, name)) = &self.source {
+            lines.push(format!("a=ssrc:{id} cname:{name}"));
+            lines.push(format!("a=ssrc:{id} msid:goruntu {name}"));
+        }
+        lines
+    }
+}
+fn parameters(kind: &Element) -> Vec<(String, String)> {
+    let all = kind.children().filter(|p| p.name() == "parameter");
+    all.filter_map(|p| Some((token(p.attr("name")?)?, token(p.attr("value")?)?)))
+        .take(16)
+        .collect()
+}
+fn source_in(description: &Element, name: &str) -> Option<(u32, String)> {
+    let source = description.get_child("source", SOURCE)?;
+    Some((source.attr("ssrc")?.parse().ok()?, name.to_owned()))
+}
+fn with_settings(mut kind: Element, settings: &[(String, String)]) -> Element {
+    for (name, value) in settings {
+        kind.append_child(element(
+            "parameter",
+            RTP,
+            &[("name", name), ("value", value)],
+        ));
+    }
+    kind
+}
+fn source_xml(id: u32, name: &str) -> Element {
+    let mut source = element("source", SOURCE, &[("ssrc", &id.to_string())]);
+    source.append_child(element(
+        "parameter",
+        SOURCE,
+        &[("name", "cname"), ("value", name)],
+    ));
+    source
 }
 impl Side {
     pub fn from_sdp(sdp: &str) -> Option<Self> {
         let find = |key: &str| sdp.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
         let map = sdp.lines().find(|l| l.contains(" opus/48000"))?;
         let kind = map.strip_prefix("a=rtpmap:")?.split(' ').next()?;
-        let settings = find(&format!("a=fmtp:{kind} ")).unwrap_or_default();
-        let settings = settings.split(';').filter_map(|s| s.split_once('='));
-        let source = find("a=ssrc:").and_then(|s| {
-            let (id, rest) = s.split_once(' ')?;
-            Some((id.parse().ok()?, rest.strip_prefix("cname:")?.to_owned()))
-        });
+        let audio = sdp.split("m=audio ").nth(1)?;
+        let audio = audio.split("m=video ").next()?;
+        let video = sdp.split("m=video ").nth(1);
         Some(Self {
             name: "0".into(),
             ufrag: find("a=ice-ufrag:")?.into(),
@@ -49,11 +169,28 @@ impl Side {
             print: find("a=fingerprint:sha-256 ")?.into(),
             setup: find("a=setup:")?.into(),
             kind: kind.parse().ok()?,
-            settings: settings.map(|(k, v)| (k.into(), v.into())).collect(),
-            source,
+            settings: settings_of(audio, kind),
+            source: source_of(audio),
+            video: video.and_then(Video::from_sdp),
         })
     }
+    /// Alınmayan görüntünün bölümü yazılmaz: tek bölümde ses, numarası bildirilmese de eşleşir.
     pub fn to_sdp(&self) -> String {
+        let link = |mid: &str| {
+            [
+                "c=IN IP4 0.0.0.0".into(),
+                "a=rtcp:9 IN IP4 0.0.0.0".into(),
+                format!("a=ice-ufrag:{}", self.ufrag),
+                format!("a=ice-pwd:{}", self.password),
+                "a=ice-options:trickle".into(),
+                format!("a=fingerprint:sha-256 {}", self.print),
+                format!("a=setup:{}", self.setup),
+                format!("a=mid:{mid}"),
+                "a=sendrecv".into(),
+                "a=rtcp-mux".into(),
+            ]
+        };
+        let group = if self.video.is_some() { "0 1" } else { "0" };
         let kind = self.kind;
         let settings = self.settings.iter().map(|(k, v)| format!("{k}={v}"));
         let settings = settings.collect::<Vec<_>>().join(";");
@@ -62,26 +199,22 @@ impl Side {
             "o=- 1 1 IN IP4 0.0.0.0".into(),
             "s=-".into(),
             "t=0 0".into(),
-            "a=group:BUNDLE 0".into(),
+            format!("a=group:BUNDLE {group}"),
             format!("m=audio 9 UDP/TLS/RTP/SAVPF {kind}"),
-            "c=IN IP4 0.0.0.0".into(),
-            "a=rtcp:9 IN IP4 0.0.0.0".into(),
-            format!("a=ice-ufrag:{}", self.ufrag),
-            format!("a=ice-pwd:{}", self.password),
-            "a=ice-options:trickle".into(),
-            format!("a=fingerprint:sha-256 {}", self.print),
-            format!("a=setup:{}", self.setup),
-            "a=mid:0".into(),
-            "a=sendrecv".into(),
-            "a=rtcp-mux".into(),
-            format!("a=rtpmap:{kind} opus/48000/2"),
         ];
+        lines.extend(link("0"));
+        lines.push(format!("a=rtpmap:{kind} opus/48000/2"));
         if !settings.is_empty() {
             lines.push(format!("a=fmtp:{kind} {settings}"));
         }
         if let Some((id, name)) = &self.source {
             lines.push(format!("a=ssrc:{id} cname:{name}"));
             lines.push(format!("a=ssrc:{id} msid:ses {name}"));
+        }
+        if let Some(video) = &self.video {
+            lines.push(format!("m=video 9 UDP/TLS/RTP/SAVPF {}", video.kind));
+            lines.extend(link("1"));
+            lines.extend(video.lines());
         }
         lines.join("\r\n") + "\r\n"
     }
@@ -108,14 +241,12 @@ impl Side {
                     .is_some_and(|n| n.eq_ignore_ascii_case("opus"))
                 && p.attr("clockrate") == Some("48000")
         })?;
-        let settings = opus.children().filter(|p| p.name() == "parameter");
-        let settings = settings
-            .filter_map(|p| Some((token(p.attr("name")?)?, token(p.attr("value")?)?)))
-            .take(16);
-        let source = description
-            .get_child("source", SOURCE)
-            .and_then(|s| s.attr("ssrc")?.parse().ok())
-            .map(|id| (id, "ses".to_owned()));
+        let source = source_in(description, "ses");
+        let mut contents = jingle.children().filter(|c| c.is("content", JINGLE));
+        let video = contents.find(|c| {
+            c.get_child("description", RTP)
+                .is_some_and(|d| d.attr("media") == Some("video"))
+        });
         Some(Self {
             name: content.attr("name")?.to_owned(),
             ufrag: token(transport.attr("ufrag")?)?,
@@ -123,16 +254,23 @@ impl Side {
             print: token(&print.text())?.to_uppercase(),
             setup: setup.into(),
             kind: opus.attr("id")?.parse().ok().filter(|k| *k < 128)?,
-            settings: settings.collect(),
+            settings: parameters(opus),
+            // Kütüphane birden çok akışı ancak numaraları önceden bilinirse ayırır.
+            video: video
+                .and_then(Video::from_xml)
+                .filter(|v| v.source.is_some() && source.is_some()),
             source,
         })
     }
-    /// `jingle` içine konacak gruplama ve içerik.
-    pub fn to_xml(&self) -> [Element; 2] {
+    /// `jingle` içine konacak gruplama ve içerikler.
+    pub fn to_xml(&self) -> Vec<Element> {
         let mut group = element("group", GROUP, &[("semantics", "BUNDLE")]);
         group.append_child(element("content", GROUP, &[("name", &self.name)]));
+        if let Some(video) = &self.video {
+            group.append_child(element("content", GROUP, &[("name", &video.name)]));
+        }
         let id = self.kind.to_string();
-        let mut opus = element(
+        let opus = element(
             "payload-type",
             RTP,
             &[
@@ -142,24 +280,11 @@ impl Side {
                 ("channels", "2"),
             ],
         );
-        for (name, value) in &self.settings {
-            opus.append_child(element(
-                "parameter",
-                RTP,
-                &[("name", name), ("value", value)],
-            ));
-        }
         let mut description = element("description", RTP, &[("media", "audio")]);
-        description.append_child(opus);
+        description.append_child(with_settings(opus, &self.settings));
         description.append_child(Element::bare("rtcp-mux", RTP));
         if let Some((id, name)) = &self.source {
-            let mut source = element("source", SOURCE, &[("ssrc", &id.to_string())]);
-            source.append_child(element(
-                "parameter",
-                SOURCE,
-                &[("name", "cname"), ("value", name)],
-            ));
-            description.append_child(source);
+            description.append_child(source_xml(*id, name));
         }
         let mut print = element(
             "fingerprint",
@@ -169,10 +294,37 @@ impl Side {
         print.append_text(self.print.as_str());
         let mut transport = self.transport();
         transport.append_child(print);
-        let mut content = self.content();
+        let mut content = self.content(&self.name);
         content.append_child(description);
-        content.append_child(transport);
-        [group, content]
+        content.append_child(transport.clone());
+        let mut all = vec![group, content];
+        if let Some(video) = &self.video {
+            let id = video.kind.to_string();
+            let h264 = [
+                ("id", id.as_str()),
+                ("name", "H264"),
+                ("clockrate", "90000"),
+            ];
+            let mut h264 = with_settings(element("payload-type", RTP, &h264), &video.settings);
+            for (what, sub) in &video.replies {
+                let mut names = vec![("type", what.as_str())];
+                if !sub.is_empty() {
+                    names.push(("subtype", sub));
+                }
+                h264.append_child(element("rtcp-fb", FEEDBACK, &names));
+            }
+            let mut description = element("description", RTP, &[("media", "video")]);
+            description.append_child(h264);
+            description.append_child(Element::bare("rtcp-mux", RTP));
+            if let Some((id, name)) = &video.source {
+                description.append_child(source_xml(*id, name));
+            }
+            let mut content = self.content(&video.name);
+            content.append_child(description);
+            content.append_child(transport);
+            all.push(content);
+        }
+        all
     }
     fn transport(&self) -> Element {
         let keys = [
@@ -181,10 +333,10 @@ impl Side {
         ];
         element("transport", ICE, &keys)
     }
-    fn content(&self) -> Element {
+    fn content(&self, name: &str) -> Element {
         let names = [
             ("creator", "initiator"),
-            ("name", self.name.as_str()),
+            ("name", name),
             ("senders", "both"),
         ];
         element("content", JINGLE, &names)
@@ -193,7 +345,7 @@ impl Side {
     pub fn found(&self, line: &str) -> Option<Element> {
         let mut transport = self.transport();
         transport.append_child(candidate(line)?);
-        let mut content = self.content();
+        let mut content = self.content(&self.name);
         content.append_child(transport);
         Some(content)
     }
@@ -311,6 +463,36 @@ mod tests {
         let back = Side::from_xml(&jingle(&side)).unwrap();
         assert_eq!(back.settings.len(), 2);
         assert!(!back.to_sdp().contains("video"));
+    }
+    #[test]
+    fn video_crosses() {
+        let sdp = format!(
+            "{SDP}m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=mid:1\r\na=rtpmap:102 H264/90000\r\n\
+             a=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\na=rtcp-fb:102 nack\r\n\
+             a=rtcp-fb:102 nack pli\r\na=ssrc:43 cname:turna\r\n"
+        );
+        let side = Side::from_sdp(&sdp).unwrap();
+        assert_eq!(side.source.as_ref().unwrap().0, 42);
+        let back = Side::from_xml(&jingle(&side)).unwrap();
+        let video = back.video.clone().unwrap();
+        assert_eq!(video.source, Some((43, "goruntu".into())));
+        assert_eq!(video.replies, side.video.as_ref().unwrap().replies);
+        let out = back.to_sdp();
+        for line in ["BUNDLE 0 1\r\n", "a=rtcp-fb:102 nack\r\n", "a=mid:1\r\n"] {
+            assert!(out.contains(line), "{line}");
+        }
+        assert_eq!(Side::from_sdp(&out).unwrap(), back);
+        // Akış numarası bildirilmeyen veya reddedilen görüntü alınmaz, ses kalır.
+        let mut silent = side.clone();
+        silent.video.as_mut().unwrap().source = None;
+        let back = Side::from_xml(&jingle(&silent)).unwrap();
+        assert!(back.video.is_none() && back.to_sdp().contains("BUNDLE 0\r\n"));
+        let refused = sdp.replace("m=video 9", "m=video 0");
+        assert!(Side::from_sdp(&refused).unwrap().video.is_none());
+        // Açamayacağımız H.264 türü alınmaz.
+        let mut high = side.clone();
+        high.video.as_mut().unwrap().settings[1].1 = "640c1f".into();
+        assert!(Side::from_xml(&jingle(&high)).unwrap().video.is_none());
     }
     #[test]
     fn candidates_cross() {

@@ -1,6 +1,7 @@
 //! Linux bildirimi, görsel seçimi, ses ve tek kopya çalışma.
 use crate::{
     call::Mixer,
+    lens::{Frame, HIGH, Lens, PACE, Plane, WIDE},
     net::Sound,
     shared::{Signal, read, save_in, signal},
     voice::Audio,
@@ -227,11 +228,88 @@ pub fn call_off() {
     let line = LINE.lock().unwrap().take();
     drop(line);
 }
+/// Çalışan kamera aracı.
+static FILM: Mutex<Option<Child>> = Mutex::new(None);
+/// Kameraları sırayla dener. İlk kare veren kullanılır, kızılötesi kameralar sonda kalır.
+#[cfg_attr(test, allow(dead_code))]
+pub fn film(lens: &Arc<Lens>, _front: bool) {
+    let found = (0..10).map(|n| format!("/dev/video{n}"));
+    let found = found.filter(|p| std::path::Path::new(p).exists());
+    film_from(lens, found.map(|p| ["v4l2".into(), p]).collect());
+}
+fn film_from(lens: &Arc<Lens>, sources: Vec<[String; 2]>) {
+    film_off();
+    let lens = Arc::downgrade(lens);
+    std::thread::spawn(move || {
+        let size = format!(
+            "fps={PACE},scale={WIDE}:{HIGH}:force_original_aspect_ratio=increase,crop={WIDE}:{HIGH}"
+        );
+        let mut why = "Kamera açılamadı. Başka bir program kullanıyor olabilir.";
+        for [kind, from] in sources {
+            if !lens.upgrade().is_some_and(|l| l.on()) {
+                return;
+            }
+            let child = Command::new("ffmpeg")
+                .args(["-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
+                .args(["-f", &kind, "-i", &from, "-vf", &size])
+                .args(["-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut child) = child else {
+                why = "Görüntülü arama için ffmpeg kur.";
+                break;
+            };
+            let mut out = child.stdout.take().unwrap();
+            let id = child.id();
+            *FILM.lock().unwrap() = Some(child);
+            let mut data = vec![0; WIDE * HIGH * 3 / 2];
+            let mut seen = false;
+            while out.read_exact(&mut data).is_ok() {
+                let Some(lens) = lens.upgrade().filter(|l| l.on()) else {
+                    break;
+                };
+                seen = true;
+                let (y, rest) = data.split_at(WIDE * HIGH);
+                let (u, v) = rest.split_at(rest.len() / 2);
+                let half = WIDE / 2;
+                let all = [Plane(y, WIDE, 1), Plane(u, half, 1), Plane(v, half, 1)];
+                if let Some(frame) = Frame::from_planes(WIDE, HIGH, all, 0) {
+                    lens.filmed(&frame);
+                }
+            }
+            // Kapatılan veya yerine yenisi açılan kamera hata değildir.
+            let mut film = FILM.lock().unwrap();
+            if film.as_ref().is_none_or(|c| c.id() != id) {
+                return;
+            }
+            end(film.take());
+            if seen {
+                why = "Kamera kapandı.";
+                break;
+            }
+        }
+        if let Some(lens) = lens.upgrade().filter(|l| l.on()) {
+            lens.turn_on(false);
+            signal(Signal::CallSound(why));
+        }
+    });
+}
+fn end(tool: Option<Child>) {
+    if let Some(mut tool) = tool {
+        let _ = tool.kill();
+        let _ = tool.wait();
+    }
+}
+pub fn film_off() {
+    end(FILM.lock().unwrap().take());
+}
 /// Ekrandaki gelen arama bildiriminin numarası. Boş ise arama bitti.
 #[cfg(not(test))]
 static RING: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(not(test))]
-pub fn ring(chat: &str, title: &str) {
+pub fn ring(chat: &str, title: &str, video: bool) {
     *RING.lock().unwrap() = Some(String::new());
     if cfg!(feature = "preview") {
         return;
@@ -242,7 +320,14 @@ pub fn ring(chat: &str, title: &str) {
         .args(["--print-id", "--action=answer=Yanıtla"])
         .args(["--action=reject=Reddet", "--action=default=Aç"])
         .args(["--hint=string:desktop-entry:dev.padros.turna", "--"])
-        .args([title, "Seni arıyor"])
+        .args([
+            title,
+            if video {
+                "Görüntülü arıyor"
+            } else {
+                "Seni arıyor"
+            },
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let chat = chat.to_owned();
@@ -288,7 +373,7 @@ pub fn ring_off() {
         hide(id);
     }
 }
-pub fn allow_mic(_: &crate::update::Platform) {
+pub fn allow_mic(_: &crate::update::Platform, _camera: bool) {
     signal(Signal::Mic(true));
 }
 
@@ -484,6 +569,32 @@ mod tests {
         assert_eq!(format(b"#EXTM3U\nfile:///etc/passwd"), None);
         assert_eq!(format(b"ffconcat version 1.0"), None);
         assert_eq!(format(b""), None);
+    }
+    /// Gerçek kamera yerine ffmpeg'in deneme görüntüsü.
+    #[test]
+    #[ignore = "ffmpeg gerektirir"]
+    fn films() {
+        let (lens, _frames) = Lens::new();
+        lens.turn_on(true);
+        let source = |s: &str| ["lavfi".to_owned(), s.to_owned()];
+        // İlk kaynak açılmaz, ikincisine geçilir.
+        let all = vec![source("yok"), source("testsrc=size=1280x720:rate=30")];
+        film_from(&lens, all);
+        let start = Instant::now();
+        while lens.faces().0.is_none() && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let own = lens.faces().0.expect("kare gelmedi");
+        assert_eq!((own.width(), own.height()), (320, 240));
+        lens.turn_on(false);
+        film_off();
+        assert!(FILM.lock().unwrap().is_none());
+        assert!(signals().is_empty());
+        // Hiçbiri açılmazsa kullanıcı öğrenir, kamera kapanır.
+        lens.turn_on(true);
+        film_from(&lens, vec![source("yok")]);
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!lens.on() && signals().len() == 1);
     }
     /// Hoparlöre verilen zil, boş aygıtın öbür ucundan mikrofona gelir.
     #[test]

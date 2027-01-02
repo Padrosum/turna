@@ -800,7 +800,8 @@ impl Session {
             Cmd::Restore(data, password) => self.restore(data, password),
             Cmd::SpareNow => {}
             // Kopukken başlatılan arama, bağlantı gelince kendiliğinden çalmasın.
-            Cmd::Call(_) | Cmd::PickUp | Cmd::Hang | Cmd::Mute(_) => {}
+            Cmd::Call(_) | Cmd::Watch(_) | Cmd::PickUp | Cmd::Hang => {}
+            Cmd::Mute(_) | Cmd::Camera(_) | Cmd::Flip => {}
             other => self.stash.push(other),
         }
     }
