@@ -1772,9 +1772,10 @@ fn foreign_call() {
         let loud = loudness();
         println!("biz aradık: {ours}, duyulan: {loud:?}");
         assert!(*loud.last().unwrap() > 300.);
-        crate::call::fake::LEVELS.lock().unwrap().clear();
         ada.send(Cmd::Hang);
         ada.call_note("Sesli arama · 0:");
         ada.line("kapandı");
+        // Kapanmadan silinirse biten aramanın son ölçümü sonrakine karışır.
+        crate::call::fake::LEVELS.lock().unwrap().clear();
     }
 }

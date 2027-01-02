@@ -89,6 +89,7 @@ blockquote b,.dosya b{display:block}
 .ses circle{fill:var(--ben)}.ses svg path{fill:#fff}
 .ses i{display:block;height:4px;border-radius:2px;margin-top:8px;background:linear-gradient(90deg,var(--ben) 38%,#7f9f9560 38%)}
 .ses .alt{margin:0}
+.arama{display:flex;gap:12px;align-items:center}.arama svg{flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tepki{display:flex;gap:6px;margin-top:8px;font-size:1rem}
 .tepki span{background:#103e4018;border-radius:12px;padding:1px 9px}
 [data-tema=gece] .tepki span{background:#ffffff1c}
