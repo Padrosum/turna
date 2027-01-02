@@ -16,6 +16,7 @@ mod jingle;
 mod past;
 mod people;
 mod places;
+mod spare;
 use about::{About, Act, Change};
 pub use call::{Ring, Stage};
 pub use crew::Mate;
@@ -23,6 +24,7 @@ pub use desk::Member;
 use past::Meta;
 pub use past::{Hit, fold};
 pub use places::Place;
+pub use spare::Shown;
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant, timeout},
@@ -143,6 +145,11 @@ pub enum Cmd {
     Keep(u32),
     Backup(String),
     Restore(Vec<u8>, String),
+    /// Otomatik yedek: yeni kodla aç, eldeki kodla geri yükle ve sürdür, hemen al, kapat.
+    SpareOn,
+    SpareBack(String),
+    SpareNow,
+    SpareOff,
     /// Açık gruplarda ara: sorgu ve sonraki sayfanın başı, ilk sayfada boş.
     Places(String, String),
     /// Sunucu yönetimi: üyeler, yeni davet, yeni parola, hesap silme.
@@ -223,6 +230,9 @@ pub enum Update {
     /// Yedek geldi, ekrandaki mesajlar yeniden verilecek.
     Reset,
     Restored(Result<usize, String>),
+    /// Otomatik yedeğin durumu ve hesaptaki yedekten geri yüklemenin sonucu.
+    Spare(Shown),
+    SpareBack(Result<usize, String>),
     /// Grup adresi, adı ve bilinen üye sayısı.
     Group(String, Option<String>, Option<usize>),
     /// Grup adresi, katılım durumu, ekranda açılsın mı.
@@ -605,6 +615,10 @@ enum Ask {
     Rank(BareJid, BareJid, u8),
     Form(BareJid, String),
     Renamed(BareJid, String),
+    /// Otomatik yedek: hesaptakiler, yükleme yeri, kaydın yazılması.
+    Spare,
+    SpareSlot(i64, Vec<u8>),
+    Spared(i64),
     Marks,
     History(Option<BareJid>, Page),
     Ignore,
@@ -635,6 +649,10 @@ enum Inner {
     Portrait(Option<Vec<u8>>),
     /// Çözülmüş yedek.
     Restored(Result<Vec<u8>, &'static str>),
+    /// Otomatik yedek hazırlandı, yüklendi veya hesaptakiler açıldı.
+    Packed(i64, Option<Vec<u8>>),
+    Spared(i64, Option<String>),
+    SpareOpened(Result<(String, Vec<Vec<u8>>), &'static str>),
 }
 struct Room {
     nick: String,
@@ -770,6 +788,7 @@ struct Session {
     upload: Option<(Jid, u64)>,
     conference: Option<String>,
     desk: desk::Desk,
+    spare: spare::Spare,
     calls: call::Calls,
     seen: HashMap<String, VecDeque<Seen>>,
     /// Sohbet başına okunan son mesajın arşiv kimliği.
@@ -873,6 +892,7 @@ async fn run(
         upload: None,
         conference: None,
         desk: Default::default(),
+        spare: Default::default(),
         calls: Default::default(),
         seen: HashMap::new(),
         marks: HashMap::new(),
@@ -972,6 +992,9 @@ async fn run(
             },
         }
         s.commit();
+        if up {
+            s.spare_due();
+        }
         if s.ready && !s.trash.is_empty() {
             let trash = std::mem::take(&mut s.trash);
             s.wipe_texts(&trash);
@@ -1024,6 +1047,7 @@ impl Session {
             self.ask_devices(&self.me.to_string()).await;
             self.publish_bundle().await;
         }
+        self.ask_spare().await;
         let bookmarks = pubsub::PubSub::Items(pubsub::Items::new(ns::BOOKMARKS2));
         self.ask(None, IqRequest::Get(bookmarks.into()), Ask::Bookmarks)
             .await;
@@ -1286,6 +1310,10 @@ impl Session {
             Cmd::Keep(days) => self.keep_for(days),
             Cmd::Backup(password) => self.backup(password),
             Cmd::Restore(data, password) => self.restore(data, password),
+            Cmd::SpareOn => self.spare_on(),
+            Cmd::SpareBack(code) => self.spare_back(code),
+            Cmd::SpareNow => self.spare_now(),
+            Cmd::SpareOff => self.spare_off().await,
             Cmd::Join(target) => {
                 let room = if target.contains('@') {
                     address(&target)
@@ -2128,6 +2156,9 @@ impl Session {
                 .emit
                 .failed("Bu görsel açılamadı. JPEG, PNG veya WebP dene."),
             Inner::Restored(plain) => self.restored(plain).await,
+            Inner::Packed(since, data) => self.spare_packed(since, data).await,
+            Inner::Spared(since, url) => self.spare_sent(since, url).await,
+            Inner::SpareOpened(result) => self.spare_opened(result).await,
             Inner::Reply(ask, payload) => self.reply(ask, payload).await,
         }
     }
@@ -2222,6 +2253,9 @@ impl Session {
                 }
             }
             Ask::Ignore => {}
+            Ask::Spare => self.spare_found(payload),
+            Ask::SpareSlot(since, data) => self.spare_slot(since, data, payload),
+            Ask::Spared(since) => self.spare_done(since, !failed),
             Ask::Services => {
                 let Some(Ok(items)) = payload.map(DiscoItemsResult::try_from) else {
                     return;
@@ -2518,6 +2552,7 @@ impl Session {
                 self.emit
                     .failed("Silme kaydedilemedi. Mesaj yeniden açılışta geri gelebilir.");
             }
+            self.spare_changed();
             self.emit.emit(Update::Erased(chat, uid, false));
             return;
         }

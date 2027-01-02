@@ -11,7 +11,7 @@ from pathlib import Path
 IMAGE = 'turna-prosody-test'
 PEER = 'turna-omemo-peer'
 CALLER = 'turna-call-peer'
-TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups', 'calls', 'calls_reach_every_device', 'foreign_call']
+TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'spare_backup', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups', 'calls', 'calls_reach_every_device', 'foreign_call']
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

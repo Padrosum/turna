@@ -287,6 +287,39 @@ impl State {
             Err(e) => w.set_info(e.into()),
         }
     }
+    /// Otomatik yedeğin durumu. Boş başlayan cihazda hesaptaki yedek kendiliğinden önerilir.
+    pub fn spare(&self, w: &Turna, s: crate::net::Shown) {
+        let day = |at: i64| match chrono::DateTime::from_timestamp_millis(at) {
+            Some(at) if at.timestamp() > 0 => {
+                let at = at.with_timezone(&chrono::Local);
+                at.format("%d.%m.%Y %H:%M").to_string()
+            }
+            _ => String::new(),
+        };
+        let offer = s.fresh && s.code.is_empty() && s.found != 0;
+        if offer && w.get_spare_found().is_empty() && w.get_page().is_empty() {
+            w.set_info("".into());
+            w.set_page("spare".into());
+        }
+        w.set_spare_code(s.code.into());
+        w.set_spare_when(day(s.at).into());
+        w.set_spare_found(day(s.found).into());
+        w.set_spare_busy(s.busy);
+        w.set_spare_trouble(s.trouble);
+    }
+    pub fn spare_back(&self, w: &Turna, result: Result<usize, String>) {
+        w.set_spare_returning(false);
+        match result {
+            Ok(count) => {
+                w.set_spare_entry("".into());
+                w.set_notice(format!("{count} mesaj geri yüklendi.").into());
+                w.set_info(w.get_notice());
+                let active = w.get_active();
+                self.recall_photos(&active);
+            }
+            Err(e) => w.set_info(e.into()),
+        }
+    }
     pub fn clear_lines(&mut self, id: &str) {
         let c = self.chat(id);
         c.lines.clear();
@@ -489,6 +522,32 @@ pub fn setup(w: &Turna, state: &std::rc::Rc<std::cell::RefCell<State>>, app: &up
         } else if s.send(&w, Cmd::Restore(s.backup.clone(), password.into())) {
             w.set_backup_busy(true);
             w.set_backup_password("".into());
+        }
+    });
+    let ui = bind();
+    w.on_spare_on(move || {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::SpareOn);
+    });
+    let ui = bind();
+    w.on_spare_now(move || {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::SpareNow);
+    });
+    let ui = bind();
+    w.on_spare_off(move || {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::SpareOff);
+    });
+    let ui = bind();
+    w.on_spare_back(move || {
+        let (w, s) = ui();
+        let code = w.get_spare_entry();
+        if code.is_empty() {
+            w.set_info("Kurtarma kodunu yaz.".into());
+        } else if s.borrow().send(&w, Cmd::SpareBack(code.into())) {
+            w.set_info("".into());
+            w.set_spare_returning(true);
         }
     });
     let ui = bind();

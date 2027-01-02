@@ -79,7 +79,7 @@ Bir kişinin sohbetini açıp sağ üstteki telefona dokun. Arama sürerken üst
 - **Yalnız tanıdıkların çaldırabilir.** Kişilerinde olmayan ve yazışmadığın birinin araması sessizce “Cevapsız sesli arama” olarak yazılır.
 - **Ses şifrelidir** (DTLS-SRTP) ve mümkünse iki cihaz arasında doğrudan akar. Aramanın anahtarı OMEMO ile doğrulanmaz, bu yüzden sunucunun araya girmeyeceğine güvenirsin.
 - **IP adresin görünür.** Birini aradığında veya aramasını yanıtladığında karşı taraf ve sunucu IP adresini görebilir. Yanıtlamadığın aramada adresin karşı tarafa gitmez.
-- **Farklı ağlarda sunucunun yardımı gerekebilir.** Örneğin biriniz mobil verideyken bağlantı, sunucunda arama aktarıcısı (STUN/TURN) yoksa kurulamayabilir. TurnaChat’te bu aktarıcı henüz yok.
+- **Farklı ağlarda sunucunun yardımı gerekebilir.** Örneğin biriniz mobil verideyken bağlantı, sunucunda arama aktarıcısı (STUN/TURN) yoksa kurulamayabilir. TurnaChat’te bu aktarıcı var.
 - **Linux’ta** ses için `pacat` gerekir: Ubuntu ve Debian’da `pulseaudio-utils`, Arch’ta `libpulse` paketi.
 
 Turna, Conversations ve Dino’nun da kullandığı arama standardını (Jingle) konuşur. Bu iki uygulamayla arama henüz denenmedi. Görüntülü arama ve grup araması yok.
@@ -98,7 +98,14 @@ Mesajlar bu cihazda, anahtarı parola anahtarlığında (Android’de Keystore k
 - Parolayı unutursan yedek açılamaz.
 - Fotoğraflar, dosyalar, hesap parolan ve şifreleme anahtarların yedeğe girmez.
 - **Benden sil** ile sildiğin mesaj yedekten geri gelmez. **Geçmişi sil** ile temizlediğin sohbet gelir.
-- Yedek kendiliğinden alınmaz, sunucuya da gönderilmez.
+- Bu dosya sunucuya gönderilmez.
+
+**Otomatik yedek**, telefonun kaybolduğunda mesajlarını geri getirir. **Ayarlar**’dan açarsın, başta kapalıdır. Turna sana 24 karakterlik bir kurtarma kodu verir, mesajlarını bu kodla cihazında şifreler ve günde bir kez sunucuna yükler. Yeni cihazında aynı hesapla girince kodu yazman yeter.
+
+- **Kodu cihazının dışında sakla.** Kaybedersen yedek açılamaz.
+- **Sunucun mesajlarını okuyamaz.** Yedeğin boyutunu ve zamanını görür.
+- **Yedek sonsuza kadar durmaz.** Sunucular yüklenen dosyayı bir süre sonra siler, TurnaChat’te bu süre iki haftadır. Turna yedeği en geç dört günde bir yeniler. Cihazın bundan uzun kapalı kalırsa yedek silinmiş olabilir.
+- Sunucunun dosya göndermeyi desteklemesi gerekir.
 
 ## Gruplar
 

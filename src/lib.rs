@@ -592,6 +592,10 @@ impl State {
         w.set_backup_busy(false);
         w.set_backup_password("".into());
         w.set_backup_again("".into());
+        w.set_spare_code("".into());
+        w.set_spare_entry("".into());
+        w.set_spare_found("".into());
+        w.set_spare_returning(false);
         w.set_friends(Default::default());
         w.set_hits(Default::default());
         w.set_people(Default::default());
@@ -759,6 +763,8 @@ impl State {
                 }
             }
             Update::Restored(result) => self.restored(w, result),
+            Update::Spare(shown) => self.spare(w, shown),
+            Update::SpareBack(result) => self.spare_back(w, result),
             Update::Group(id, name, members) => {
                 let c = self.chat(&id);
                 c.group = true;
@@ -2011,8 +2017,15 @@ fn preview(w: &Turna, s: &mut State) {
         if mode.contains("spot-page") {
             w.set_page("spot".into());
         }
+        if mode.contains("spare2") {
+            w.set_spare_found("02.01.2027 03:12".into());
+        }
+        if mode.contains("spare3") {
+            w.set_spare_code("7K3M-Q9XA-2HVT-0C8R-WN5E-J4PD".into());
+            w.set_spare_when("02.01.2027 03:12".into());
+        }
         for page in [
-            "desk", "settings", "newgroup", "keys", "backup", "restore", "person",
+            "desk", "settings", "newgroup", "keys", "backup", "restore", "person", "spare",
         ] {
             if mode.contains(page) {
                 w.set_page(page.trim_start_matches("new").into());

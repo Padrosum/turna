@@ -21,7 +21,7 @@ Android grafik kitaplığının gerektirdiği C++ işlevleri için NDK r30 kulla
 
 `cargo test --release` adres ve güncelleme testlerini çalıştırır. Linux Secret Service için `cargo test --release --lib keyring_cycle -- --ignored` ayrı deneme kaydıyla saklama, okuma ve silmeyi doğrular. `python3 server_test.py` Docker'da geçici bir Prosody sunucusu açar. STARTTLS, mesaj, grup kurma, davet, fotoğraf yükleme ve indirme, aynı hesabın iki cihazı arasında eşitleme, ağ kesilince kaçan mesajlar, sunucu yeniden başlayınca geri bağlanma, yanlış parola ve OMEMO'yu sınar. Her test kendi sunucusunda, hepsi aynı anda koşar. `only_authors_retract` sunucusuz koşar: `cargo test --lib --features tls-test only_authors`. Tek sunucu testi için adını ver: `python3 server_test.py encrypted_chats`. `foreign_client`, `tests/omemo_peer.py` içindeki bağımsız slixmpp-omemo istemcisiyle uyumu doğrular. `foreign_call`, `tests/call_peer.py` içindeki bağımsız slixmpp ve aiortc istemcisiyle iki yönde arama yapar. `python3 server_test.py serve` aynı sunucuyu elle deneme için açık tutar. Yalnız test derlemesi yerel sertifika deposunu etkinleştirir.
 
-`TURNA_PREVIEW=chat cargo run --release --features preview` örnek konuşmayı gösterir, `target/preview.ppm` kaydeder ve kapanır. Giriş için `login` kullan. `chat-dark`, `chat-settings`, `chat-newgroup`, `chat-keys`, `chat-people`, `chat-find`, `chat-backup`, `chat-person`, `chat-call1` (gelen), `chat-call2` (çalan), `chat-call3` (süren) ve `mobile` sözcükleri birleştirilebilir.
+`TURNA_PREVIEW=chat cargo run --release --features preview` örnek konuşmayı gösterir, `target/preview.ppm` kaydeder ve kapanır. Giriş için `login` kullan. `chat-dark`, `chat-settings`, `chat-newgroup`, `chat-keys`, `chat-people`, `chat-find`, `chat-backup`, `chat-person`, `chat-spare1` (kapalı), `chat-spare2` (hesapta yedek var), `chat-spare3` (açık), `chat-call1` (gelen), `chat-call2` (çalan), `chat-call3` (süren) ve `mobile` sözcükleri birleştirilebilir.
 
 ## Yapı
 
@@ -30,6 +30,7 @@ Android grafik kitaplığının gerektirdiği C++ işlevleri için NDK r30 kulla
 - `src/omemo.rs` OMEMO anahtarlarını, oturumlarını, güven kararlarını ve son 5000 çözülmüş metni tutar. Dosyalar AES-256-GCM ile şifrelidir, anahtarı `Login::key` alanında anahtarlıkta durur. Gönderimden önce kasa diske yazılır. `net.rs` mesajları `outbox` içinde bekletir, `plan` eksik cihaz listesi ve paketleri ister. Geçmişten gelen şifreliler sayfa bitince zaman sırasıyla çözülür.
 - `src/store.rs` geçmişi tutar: kasanın yanında `<hash>.db` (SQLite, WAL). Anahtarlar kasa anahtarından HKDF ile türetilir. İçerik AES-256-GCM, sohbet ve mesaj kimlikleri anahtarlı HMAC etiketidir, açıkta yalnız zaman ve sıra kalır. Silinen satır içeriksiz bir iz bırakır, arşivdeki kopyası bu sayede geri gelmez. Yedek biçimi (`pack`, `unpack`) de buradadır.
 - `src/net/past.rs` belleği depoya bağlar. Her olaydan sonra `commit` mesajları ve arşiv imlecini tek işlemde yazar. İmleç yalnız eksik kalmadığında ilerler. Açılışta imleçten sonrası istenir. Bağlantı yokken gelen komutlar `offline` içinden geçer.
+- Otomatik yedek `src/net/spare.rs` içindedir. Yedek `store::pack` ile kurtarma koduyla şifrelenir, HTTP yükleme (XEP-0363) ile gönderilir. Adresi ve zamanı hesabın özel `urn:turna:yedek:0` kaydında, cihaz başına bir öğede durur (`whitelist`). Kod yalnız cihazın şifreli deposundaki `yedek` notundadır. Geri yükleme bütün cihazların yedeğini dener, kodun açtıklarını birleştirir. `spare_backup` sınaması kaybolan cihazı canlandırır.
 - Kişi listesi `src/net/people.rs`, arayüzü, arama ve yedek sayfaları `src/people.rs` içindedir. Başka uygulamaların roster grupları korunur.
 - Profil fotoğrafı (XEP-0084) `src/net/face.rs` içindedir. Önce görsel, sonra bilgisi yayımlanır, ikisi de `presence` erişimlidir. Gelen görselin SHA-1 özeti kimliğiyle karşılaştırılır. Fotoğraflar `Shelf` içinde `profil:<kimlik>` adıyla şifreli durur.
 - Engelleme (XEP-0191) `src/net/people.rs` içindedir ve sunucuda uygulanır. Boş `unblock` isteği bütün engelleri kaldırır, hiç gönderilmez.
@@ -53,6 +54,8 @@ Android grafik kitaplığının gerektirdiği C++ işlevleri için NDK r30 kulla
 - `webrtc` 0.17.1, `webrtc-data` ve `webrtc-sctp` 0.17.5 ile derlenmez. `Cargo.lock` içinde ikisi de 0.17.1’de durur, `cargo update` sonrasında `--precise 0.17.1` ile geri al.
 - Arama sesi denemesi de boş aygıtla yapılır: yukarıdaki komutta `records_and_plays` yerine `call_sound` yaz.
 - Android'de bağlantı `LinkService` ön plan servisiyle yaşar. Ekran kapanınca durum `PARKED` içinde bekler. Süreç ölürse servis kayıtlı hesapla arayüzsüz yeniden bağlanır.
+
+Bağlanmayan aramayı `TURNA_CALL_LOG=1 turna` ile incele. Adımlar ve adres türleri hata çıktısına yazılır, IP, ad ve parola yazılmaz. `TURNA_TEST_TURN=adres:kapı` ile `relays_sound` yalnız aktarıcı üzerinden bağlanmayı sınar.
 
 ## Sürüm hazırlama
 

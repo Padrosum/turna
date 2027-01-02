@@ -537,6 +537,18 @@ export component Turna inherits Window {
  callback show-person();
  callback clear-history();
  callback keep(int);
+ /// Otomatik yedek: kod, son yedek ve hesaptaki yedeğin zamanı. Boş kod kapalı demektir.
+ in-out property <string> spare-code;
+ in-out property <string> spare-when;
+ in-out property <string> spare-found;
+ in-out property <string> spare-entry;
+ in-out property <bool> spare-busy;
+ in-out property <bool> spare-returning;
+ in-out property <bool> spare-trouble;
+ callback spare-on();
+ callback spare-back();
+ callback spare-now();
+ callback spare-off();
  callback backup();
  callback restore();
  callback pick-backup();
@@ -553,6 +565,7 @@ export component Turna inherits Window {
   if marked!=0 {marked=0;return true;}
   if about!=0 {drop-about();return true;}
   if page=="backup" || page=="restore" {if !backup-busy {page="settings";info="";} return true;}
+  if page=="spare" {if !spare-returning {page="settings";info="";} return true;}
   if page=="desk" {page="settings";info="";return true;}
   if page!="" {page="";return true;}
   if active!="" && !wide {open("");return true;}
@@ -925,6 +938,7 @@ export component Turna inherits Window {
    Action {subtle:true;label:"Vazgeç";horizontal-stretch:1;clicked=>{root.keep-next=-1;}}
    Action {label:"Eskileri sil";horizontal-stretch:1;clicked=>{root.keep(root.keep-next);root.keep-next=-1;}}
   }
+  Action {subtle:true;label:root.spare-code=="" ? "Otomatik yedek: kapalı" : root.spare-trouble ? "Otomatik yedek: son deneme başarısız" : "Otomatik yedek: açık";clicked=>{root.info="";root.page="spare";}}
   HorizontalLayout {spacing:6px;
    Action {subtle:true;label:"Yedek al";horizontal-stretch:1;clicked=>{root.info="";root.page="backup";}}
    Action {subtle:true;label:"Yedekten yükle";horizontal-stretch:1;clicked=>{root.info="";root.pick-backup();}}
@@ -941,8 +955,28 @@ export component Turna inherits Window {
   if root.desktop: Action {subtle:true;label:"Turna'yı kapat";clicked=>{root.quit();}}
   Rectangle {height:1px;background:Theme.line;}
   Ink {text:root.account;font-weight:700;}
-  Hint {text:"Çıkış; hesabı, sohbet geçmişini ve şifreleme anahtarlarını bu cihazdan siler. Geçmişi saklamak için önce yedek al.";wrap:word-wrap;}
+  Hint {text:"Çıkış; hesabı, sohbet geçmişini ve şifreleme anahtarlarını bu cihazdan siler. Geçmişi saklamak için önce yedek al. Otomatik yedek açıksa kurtarma kodun sende olsun.";wrap:word-wrap;}
   Sure {label:"Çıkış";confirm:"Evet, sil ve çık";done=>{root.page="";root.cancel();}}
+ }
+ if root.page=="spare": Sheet {
+  title:"Otomatik yedek";
+  close=>{if !root.spare-returning {root.page="settings";root.info="";}}
+  if root.spare-code=="" && root.spare-found!="": Ink {text:"Hesabında yedek var";font-weight:700;}
+  if root.spare-code=="" && root.spare-found!="": Hint {text:"Son yedek: " + root.spare-found + ". Kurtarma kodunu yaz, mesajların bu cihaza gelsin. Otomatik yedek aynı kodla burada da sürer.";wrap:word-wrap;}
+  if root.spare-code=="" && root.spare-found!="": Field {value <=> root.spare-entry;hint:"XXXX-XXXX-XXXX-XXXX-XXXX-XXXX";enter=>{if !root.spare-returning {root.spare-back();}}}
+  if root.spare-code!="": Ink {text:"Kurtarma kodun";font-weight:700;}
+  if root.spare-code!="": Copied {text:root.spare-code;}
+  if root.spare-code!="": Hint {text:"Bu kodu telefonunun dışında bir yere yaz. Cihazını kaybedersen mesajların yalnız bu kodla açılır. Kodu kaybedersen kimse geri getiremez.";wrap:word-wrap;}
+  if root.spare-code!="": Hint {text:root.spare-busy ? "Yedekleniyor…" : root.spare-trouble ? "Son yedek alınamadı, Turna yeniden deneyecek." + (root.spare-when=="" ? "" : " Önceki yedek: " + root.spare-when) : "Son yedek: " + root.spare-when;color:root.spare-trouble && !root.spare-busy ? Theme.alert : Theme.hint;wrap:word-wrap;}
+  if root.spare-code=="" && root.spare-found=="": Hint {text:"Mesajların bu cihazda bir kurtarma koduyla şifrelenir ve günde bir kez sunucuna yüklenir. Telefonun kaybolursa yeni cihazında aynı hesapla girip kodu yazman yeter.";wrap:word-wrap;}
+  if root.spare-code=="": Hint {text:"Sunucun mesajlarını okuyamaz; yedeğin boyutunu ve zamanını görür. Fotoğraflar, dosyalar ve hesap parolan yedeğe girmez.";wrap:word-wrap;}
+  Hint {text:"Sunucular yüklenen dosyaları bir süre sonra siler. Turna yedeği birkaç günde bir yeniler. Cihazın uzun süre kapalı kalırsa yedek silinmiş olabilir.";wrap:word-wrap;}
+  if root.info!="": Hint {text:root.info;color:root.info==root.notice ? Theme.good : Theme.alert;wrap:word-wrap;}
+  if root.spare-code=="" && root.spare-found!="": Action {label:root.spare-returning ? "Yükleniyor…" : "Geri yükle";clicked=>{if !root.spare-returning {root.spare-back();}}}
+  if root.spare-code=="" && root.spare-found!="" && !root.spare-returning: Sure {label:"Kodum yok, yeni yedek başlat";confirm:"Yeni kodla başlat";done=>{root.info="";root.spare-on();}}
+  if root.spare-code=="" && root.spare-found=="": Action {label:"Otomatik yedeği aç";clicked=>{root.info="";root.spare-on();}}
+  if root.spare-code!="" && !root.spare-busy: Action {subtle:true;label:"Şimdi yedekle";clicked=>{root.info="";root.spare-now();}}
+  if root.spare-code!="": Sure {label:"Otomatik yedeği kapat";confirm:"Evet, kapat";done=>{root.info="";root.spare-off();}}
  }
  if root.page=="backup": Sheet {
   title:"Yedek al";

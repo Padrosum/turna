@@ -1200,6 +1200,99 @@ fn keeps_history() {
     assert!(ended.blocking_recv().is_err());
     assert_eq!(std::fs::read_dir(at("efe")).unwrap().count(), 0);
 }
+/// Otomatik yedek: kodla açma, sunucuda okunmama, kaybolan cihazdan sonra geri yükleme, kapatma.
+#[test]
+fn spare_backup() {
+    let j = |name: &str| address(&format!("{name}@localhost")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let shown = |user: &User, what: &str, want: &dyn Fn(&Shown) -> bool| {
+        user.wait(what, |u| match u {
+            Update::Spare(s) if want(s) => Some(s.clone()),
+            _ => None,
+        })
+    };
+    let back = |user: &User, code: &str| {
+        user.send(Cmd::SpareBack(code.into()));
+        user.wait("yedekten dönüş", |u| match u {
+            Update::SpareBack(result) => Some(result.clone()),
+            _ => None,
+        })
+    };
+    let efe = secure("efe", &at("efe"));
+    std::thread::sleep(Duration::from_secs(1));
+    let ada = secure("ada", &at("ada"));
+    for n in 0..5 {
+        ada.send(Cmd::Text(j("efe"), format!("GIZLI-{n}")));
+        efe.sealed(&format!("GIZLI-{n}"));
+    }
+    assert!(back(&efe, "kısa").unwrap_err().contains("24 harf"));
+    efe.send(Cmd::SpareOn);
+    let first = shown(&efe, "ilk yedek", &|s| s.at != 0 && !s.busy);
+    assert!(!first.trouble && first.code.len() == 29, "{first:?}");
+    // Arada gelen mesaj elle istenen yedeğe girer.
+    ada.send(Cmd::Text(j("efe"), "GIZLI-son".into()));
+    efe.sealed("GIZLI-son");
+    efe.send(Cmd::SpareNow);
+    shown(&efe, "ikinci yedek", &|s| s.at > first.at && !s.busy);
+    // Kod yeniden açılışta da durur, aynı gün yeni yedek alınmaz.
+    drop(efe);
+    std::thread::sleep(Duration::from_secs(1));
+    let server = std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    let vault = Some((at("efe"), [7; 32]));
+    let efe = begin("efe", "test-only", server, vault, true);
+    let same = shown(&efe, "hesaptaki yedek", &|s| s.found != 0);
+    assert!(same.code == first.code && same.at == same.found && !same.fresh);
+
+    // Sunucuda ne metin ne kod okunur, kaydı yalnız hesabın kendisi görür.
+    let find = |text: &str| docker(&["grep", "-rlaF", text, "/var/lib/prosody"]).stdout;
+    for text in ["GIZLI", &first.code, &first.code.replace('-', "")] {
+        assert_eq!(String::from_utf8_lossy(&find(text)), "");
+    }
+    let script = "grep -rlaE 'yedek(:|%3a)0' /var/lib/prosody | xargs grep -haE 'access_model'";
+    let access = docker(&["sh", "-c", script]).stdout;
+    let access = String::from_utf8_lossy(&access);
+    assert!(access.contains("whitelist"), "{access}");
+
+    // Cihaz kayboldu. Yenisi yedeği bulur, yanlış kodu reddeder, doğru kodla geçmişi getirir.
+    let new = {
+        let server = std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+        start("efe", "test-only", server, Some((at("yeni"), [7; 32])))
+    };
+    let found = shown(&new, "yedek önerisi", &|s| s.found != 0);
+    assert!(found.fresh && found.code.is_empty() && found.found == same.at);
+    let wrong = "0000-0000-0000-0000-0000-0000";
+    assert!(back(&new, wrong).unwrap_err().contains("açmadı"));
+    new.send(Cmd::SpareBack(first.code.to_lowercase().replace('-', " ")));
+    let (lines, _) = loop {
+        new.wait("sıfırlama", |u| matches!(u, Update::Reset).then_some(()));
+        let got = new.past("ada@localhost");
+        if !got.0.is_empty() {
+            break got;
+        }
+    };
+    for text in ["GIZLI-0", "GIZLI-4", "GIZLI-son"] {
+        assert!(lines.contains(&text.to_owned()), "{lines:?}");
+    }
+    assert!(
+        new.wait("sonuç", |u| match u {
+            Update::SpareBack(result) => Some(result.clone()),
+            _ => None,
+        })
+        .unwrap()
+            >= 6
+    );
+    // Yeni cihaz aynı kodla yedeklemeyi sürdürür. Kapatınca yalnız kendi kaydı kalkar.
+    let on = shown(&new, "yeni cihazın yedeği", &|s| s.at != 0 && !s.busy);
+    assert!(on.code == first.code && !on.trouble);
+    new.send(Cmd::SpareOff);
+    let off = shown(&new, "kapandı", &|s| s.code.is_empty());
+    assert_eq!(off.found, same.at);
+    efe.send(Cmd::SpareOff);
+    shown(&efe, "kayıt kalmadı", &|s| {
+        s.code.is_empty() && s.found == 0
+    });
+}
 /// Kişi ekleme, onay, çevrimiçi bilgisi, ad değiştirme ve çıkarma iki cihazda da görünür.
 #[test]
 fn manages_contacts() {

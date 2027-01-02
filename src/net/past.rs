@@ -162,7 +162,9 @@ impl Session {
         if let Some(days) = note("sure").and_then(|n| serde_json::from_slice(&n).ok()) {
             self.days = days;
         }
+        let spare = note("yedek");
         self.store = Some(store);
+        self.boot_spare(spare);
         self.emit.emit(Update::Keeping(self.days));
         self.prune();
         self.show_all()
@@ -293,6 +295,7 @@ impl Session {
                 body: serde_json::to_vec(s).unwrap_or_default(),
             });
         }
+        let grown = !rows.is_empty();
         let chats = self.fresh.iter().filter_map(|chat| {
             let data = serde_json::to_vec(&(chat, self.metas.get(chat)?)).ok()?;
             Some((chat.clone(), data))
@@ -307,6 +310,9 @@ impl Session {
                 self.dirty.clear();
                 self.fresh.clear();
                 self.unsaved = false;
+                if grown {
+                    self.spare_changed();
+                }
             }
             Err(e) => {
                 eprintln!("Turna: geçmiş yazılamadı: {e}");
@@ -367,6 +373,9 @@ impl Session {
     }
     /// Silinen mesajların çözülmüş metnini ve saklanan dosyalarını da kaldırır.
     fn discard(&mut self, bodies: Vec<Vec<u8>>) {
+        if !bodies.is_empty() {
+            self.spare_changed();
+        }
         let mut secrets = vec![];
         for body in bodies {
             if let Ok(s) = serde_json::from_slice::<Seen>(&body) {
@@ -552,12 +561,19 @@ impl Session {
     }
     /// Geçmişin parolalı yedeğini hazırlar. Anahtarlar ve hesap parolası yedeğe girmez.
     pub(super) fn backup(&mut self, password: String) {
+        let emit = self.emit.clone();
+        self.packed(password, move |data| emit.emit(Update::Backup(data)));
+    }
+    pub(super) fn packed(
+        &mut self,
+        password: String,
+        done: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
+    ) {
         self.commit();
         let Some(Ok(store)) = self.store.as_ref().map(Store::twin) else {
-            self.emit.emit(Update::Backup(None));
-            return;
+            return done(None);
         };
-        let (emit, metas) = (self.emit.clone(), self.metas.clone());
+        let metas = self.metas.clone();
         let head = Item::Head {
             account: self.me.to_string(),
             cursors: self.saved.clone(),
@@ -585,7 +601,7 @@ impl Session {
                 result
             });
             let data = data.inspect_err(|e| eprintln!("Turna: yedek: {e}"));
-            emit.emit(Update::Backup(data.ok()));
+            done(data.ok());
         });
     }
     pub(super) fn restore(&self, data: Vec<u8>, password: String) {
@@ -597,21 +613,34 @@ impl Session {
     }
     /// Yedeği geçmişe katar. Var olan mesaj yinelenmez, okunamayanın yerine yedekteki geçer.
     pub(super) async fn restored(&mut self, plain: Result<Vec<u8>, &'static str>) {
-        let merged = plain.and_then(|data| self.merge(&data));
-        let (count, cursors) = match merged {
-            Ok(done) => done,
-            Err(e) => {
-                self.emit.emit(Update::Restored(Err(e.into())));
-                return;
-            }
+        let done = match plain {
+            Ok(data) => self.restore_all(vec![data]).await,
+            Err(e) => Err(e),
         };
+        let done = done.map_err(Into::into);
+        self.emit.emit(Update::Restored(done));
+    }
+    /// Açılmış yedekleri geçmişe katar, eklenen mesaj sayısını verir.
+    pub(super) async fn restore_all(&mut self, all: Vec<Vec<u8>>) -> Result<usize, &'static str> {
+        let mut count = 0;
+        let mut cursors = HashMap::<String, (i64, String)>::new();
+        for data in all {
+            let (more, places) = self.merge(&data)?;
+            count += more;
+            for (archive, place) in places {
+                // Boşluk en yeni yedekten sonra başlar.
+                let last = cursors.entry(archive).or_insert_with(|| place.clone());
+                if last.0 < place.0 {
+                    *last = place;
+                }
+            }
+        }
         self.emit.emit(Update::Reset);
         self.seen.clear();
         self.edge.clear();
         if let Err(e) = self.show_all() {
             eprintln!("Turna: geçmiş gösterilemedi: {e}");
         }
-        self.emit.emit(Update::Restored(Ok(count)));
         // Yedek ile bugün arasında kalan boşluk arşivden doldurulur.
         for (archive, (_, id)) in cursors {
             let room = address(&archive);
@@ -619,6 +648,7 @@ impl Session {
                 self.history(room, Page::Fill(id, 1000)).await;
             }
         }
+        Ok(count)
     }
     #[allow(clippy::type_complexity)]
     fn merge(
@@ -768,6 +798,7 @@ impl Session {
             Cmd::Keep(days) => self.keep_for(days),
             Cmd::Backup(password) => self.backup(password),
             Cmd::Restore(data, password) => self.restore(data, password),
+            Cmd::SpareNow => {}
             // Kopukken başlatılan arama, bağlantı gelince kendiliğinden çalmasın.
             Cmd::Call(_) | Cmd::PickUp | Cmd::Hang | Cmd::Mute(_) => {}
             other => self.stash.push(other),
