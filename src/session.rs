@@ -45,6 +45,12 @@ pub fn dir(platform: &Platform) -> Option<std::path::PathBuf> {
         }))
     }
 }
+/// Bu cihazda daha önce giriş yapılmış mı. Giriş bir kasa bırakır, çıkış onu siler.
+#[cfg(any(target_os = "linux", test))]
+fn used(dir: &std::path::Path) -> bool {
+    let mut files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files.any(|f| f.path().extension().is_some_and(|e| e == "omemo"))
+}
 pub fn load(platform: &Platform) -> Result<Option<Login>> {
     storage::read(platform)?
         .map(|data| Ok(serde_json::from_slice(&data)?))
@@ -137,6 +143,17 @@ fn keyring_cycle() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn first_run_has_no_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!used(&dir.path().join("yok")));
+    std::fs::write(dir.path().join("look.json"), "{}").unwrap();
+    assert!(!used(dir.path()));
+    std::fs::write(dir.path().join("0a1b.omemo"), "").unwrap();
+    assert!(used(dir.path()));
+}
+
 pub enum Request {
     Save(Login),
     Forget,
@@ -167,6 +184,10 @@ pub fn worker(
         };
         send(match load(&platform) {
             Ok(login) => Event::Loaded(login),
+            // Anahtarlık yok ama hesap da hiç açılmamış: ilk açılışta uyarma.
+            // Giriş kaydedilemezse uyarı o zaman çıkar.
+            #[cfg(target_os = "linux")]
+            Err(_) if !dir(&platform).is_some_and(|d| used(&d)) => Event::Loaded(None),
             Err(_) => Event::Failed("Kayıtlı hesap okunamadı. Tekrar giriş yapabilirsin."),
         });
         while let Ok(action) = rx.recv() {
