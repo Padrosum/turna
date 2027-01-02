@@ -2000,7 +2000,7 @@ fn preview(w: &Turna, s: &mut State) {
             lines[n - 2].mine = "❤️".into();
             lines[1].quote = Some((
                 sample("Ada Yılmaz").into(),
-                "Göl kenarında buluşalım mı?".into(),
+                sample("Göl kenarında buluşalım mı?").into(),
             ));
             lines[1].edited = true;
             lines[1].tick = 2;

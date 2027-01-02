@@ -178,7 +178,7 @@ pub fn clean(name: &str) -> String {
     };
     let stem = stem.chars().take(80).collect::<String>();
     if stem.is_empty() && end.is_empty() {
-        "dosya".into()
+        tr("dosya").into()
     } else {
         stem + &end
     }
@@ -208,8 +208,8 @@ pub fn name(link: &str) -> String {
 pub fn upload_name(name: &str, sealed: bool) -> String {
     let name = clean(name);
     match name.rsplit_once('.') {
-        Some((_, end)) if sealed => format!("dosya.{end}"),
-        None if sealed => "dosya".into(),
+        Some((_, end)) if sealed => format!("{}.{end}", tr("dosya")),
+        None if sealed => tr("dosya").into(),
         _ => name,
     }
 }

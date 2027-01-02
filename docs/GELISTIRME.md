@@ -63,3 +63,7 @@ Bağlanmayan aramayı `TURNA_CALL_LOG=1 turna` ile incele. Adımlar ve adres tü
 ## Sürüm hazırlama
 
 Sürümü Cargo.toml içinde artırıp Cargo.lock dosyasını güncelle. Android için aynı imza anahtarını kullan. Windows dosyaları `.github/workflows/windows.yml` ile GitHub’da derlenip sınanır, main’e gönderilen kodun `turna-windows` çıktısını indirip iki `.exe` dosyasını `dist` içine koy. `./package.sh` Docker ister: Linux dosyası eski glibc için `linux/build.sh` ile Ubuntu 22.04 içinde derlenir. `./package.sh` sonrasında `TURNA_SIGNING_KEY` ile depo dışında tutulan Ed25519 özel anahtarını seçip `./sign.sh` çalıştır. Yeni bir çatalda önce güncelleme deposu adresini ve `src/update.pub` içindeki 32 baytlık açık anahtarı değiştir. GitHub'da `vX.Y.Z` etiketine `dist` içindeki üç `.update` dosyasını, `turna`, `turna.exe`, `Turna-*` ve `SHA256SUMS` dosyalarını birlikte ekle. Windows ve AppImage ayrı `.update` dosyası kullanır, çünkü 0.8 ve öncesi `turna.update` içinde yeni alan kabul etmez. Yayından sonra `turna --verify-release` hepsini denetler.
+
+## Diller
+
+- Arayüzün kaynak dili Türkçedir. İngilizcesi [src/words.rs](../src/words.rs) tablosundadır: `app.slint` içinde `Lang.t("…")`, Rust’ta `tr("…")`, değerli metinde `say!("{} …", değer)`. Yeni metni tabloya eklemezsen `every_text_has_english` sınaması kalır. Kişilerin yazdığı metin `tr`’ye verilmez. İngilizce önizleme için `LANG=en_US.UTF-8` ve boş bir `XDG_DATA_HOME` kullan.

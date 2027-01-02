@@ -187,7 +187,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("Eski mesajlar yükleniyor…", "Loading older messages…"), ("Daha eski mesajlar", "Older messages"),
     ("{} tepkisini geri al", "Take back {} reaction"), ("{} tepkisi ver", "React with {}"),
     ("Düzenle", "Edit"), ("Benden sil", "Delete for me"), ("Herkesten sil", "Delete for everyone"),
-    ("Yanıt: ", "Reply: "), ("Yanıt: {}", "Reply: {}"), ("Mesajı düzenle", "Edit message"),
+    ("Yanıt: ", "Reply: "), ("Yanıt: {}", "Reply: {}"), ("Mesajı düzenle", "Edit message"), ("kendine", "yourself"), ("dosya", "file"),
     ("Fotoğrafı büyüt", "Enlarge photo"), ("Gönderiliyor…", "Sending…"),
     ("Bu kişiyi engelledin. Yazışamazsınız.", "You blocked this person. You can't message each other."),
     ("Engeli kaldır", "Unblock"), ("Dosya veya video gönder", "Send a file or video"), ("Fotoğraf gönder", "Send a photo"),

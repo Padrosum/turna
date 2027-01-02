@@ -92,7 +92,7 @@ impl State {
             return;
         };
         let who = if line.own {
-            "kendine".into()
+            tr("kendine").into()
         } else if line.sender.is_empty() {
             c.title()
         } else {

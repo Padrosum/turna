@@ -43,7 +43,7 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini s
 - **Sesli veya görüntülü ara.** Sohbetin üstündeki telefona ya da kameraya dokun. Ayrıntısı [Sesli arama](#sesli-arama) ve [Görüntülü arama](#görüntülü-arama) bölümlerinde.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
-- **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
+- **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da. Turna cihazın Türkçeyse Türkçe, değilse İngilizce açılır. Dili de oradan değiştirebilirsin.
 - **Ekranına göre kullan.** Bilgisayarda kişiler ve sohbet yan yana durur. Telefonda konuşma tüm ekranı kaplar. **Geri** ile listeye dönersin.
 
 ## İlk mesajını gönder
