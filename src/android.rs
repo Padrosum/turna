@@ -1,12 +1,13 @@
 //! Java katmanı (MainActivity, LinkService) ile bağlantı.
 use crate::{
+    call::Mixer,
     net::Sound,
     shared::{Signal, signal},
     voice::Audio,
 };
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
+    objects::{GlobalRef, JByteArray, JClass, JObject, JShortArray, JString, JValue},
     sys::jboolean,
 };
 use std::{
@@ -138,6 +139,93 @@ pub fn clear(chat: &str) {
         env.call_method(object, "clear", "(Ljava/lang/String;)V", &[(&chat).into()])?;
         Ok(())
     }));
+}
+/// Süren aramanın sesi. Java iş parçacıkları buradan okur.
+static LINE: Mutex<Option<Arc<Mixer>>> = Mutex::new(None);
+fn serve(name: &str) {
+    if let Some(service) = service() {
+        log(call(&service, name, "()V", &[]));
+    }
+}
+pub fn ring(chat: &str, title: &str) {
+    let Some(service) = service() else { return };
+    log(with_env(&service, |env, object| {
+        let chat = env.new_string(chat)?;
+        let title = env.new_string(title)?;
+        let args = [(&chat).into(), (&title).into()];
+        let signature = "(Ljava/lang/String;Ljava/lang/String;)V";
+        env.call_method(object, "ring", signature, &args)?;
+        Ok(())
+    }));
+}
+pub fn ring_off() {
+    serve("ringOff");
+}
+pub fn call_on(mixer: &Arc<Mixer>) {
+    *LINE.lock().unwrap() = Some(mixer.clone());
+    serve("callOn");
+}
+pub fn call_mic() {
+    serve("callMic");
+}
+pub fn call_off() {
+    // Arama yokken de çağrılır.
+    if LINE.lock().unwrap().take().is_some() {
+        serve("callOff");
+    }
+}
+pub fn loud(on: bool) {
+    if let Some(service) = service() {
+        log(call(&service, "loud", "(Z)V", &[JValue::Bool(on as u8)]));
+    }
+}
+pub fn allow_mic(app: &Context) {
+    log(call(app, "allowMic", "()V", &[]));
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_LinkService_hang(_: JNIEnv, _: JObject) {
+    crate::shared::hang_up();
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_LinkService_speak(
+    env: JNIEnv,
+    _: JClass,
+    pcm: JShortArray,
+) -> jboolean {
+    let Some(mixer) = LINE.lock().unwrap().clone() else {
+        return 0;
+    };
+    let mut data = [0; 480];
+    mixer.speak(&mut data);
+    env.set_short_array_region(&pcm, 0, &data).is_ok() as jboolean
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_LinkService_heard(
+    env: JNIEnv,
+    _: JClass,
+    pcm: JShortArray,
+) {
+    let mixer = LINE.lock().unwrap().clone();
+    let mut data = [0; 480];
+    if let Some(mixer) = mixer
+        && env.get_short_array_region(&pcm, 0, &mut data).is_ok()
+    {
+        mixer.heard(&data);
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_MainActivity_answer(
+    mut env: JNIEnv,
+    _: JClass,
+    chat: JString,
+) {
+    if let Ok(chat) = env.get_string(&chat) {
+        signal(Signal::PickUp(chat.into()));
+    }
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_dev_padros_turna_MainActivity_mic(_: JNIEnv, _: JClass, allowed: jboolean) {
+    signal(Signal::Mic(allowed != 0));
 }
 /// Bağlantı kalıcı olarak bitti, servis boşuna çalışmasın.
 pub fn closed() {

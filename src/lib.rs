@@ -1,3 +1,4 @@
+mod call;
 #[cfg(target_os = "android")]
 mod installer;
 mod net;
@@ -5,6 +6,7 @@ mod omemo;
 mod people;
 mod photo;
 mod places;
+mod ring;
 mod session;
 mod shared;
 mod store;
@@ -234,6 +236,9 @@ struct State {
     guests: Vec<String>,
     /// Yazdığımızın bildirildiği sohbet ve son tuşun zamanı.
     composing: Option<(String, std::time::Instant)>,
+    /// Süren arama ve mikrofon iznini bekleyen iş.
+    call: Option<net::Ring>,
+    wanted: Option<Cmd>,
     /// Mesajlarda aramanın sonuçları ve sohbette açılacak olan.
     hits: Vec<net::Hit>,
     seek: Option<(String, i32)>,
@@ -280,6 +285,7 @@ impl State {
         let (tx, updates) = std::sync::mpsc::channel();
         let (stop, cancel) = tokio::sync::oneshot::channel();
         self.account = jid.to_string();
+        shared::set_commands(out.clone());
         self.out = Some(out);
         self.updates = Some(updates);
         self.stop = Some(stop);
@@ -344,7 +350,8 @@ impl State {
             .collect::<Vec<_>>()
             .join(" · ")
             .into(),
-            editable: m.own && !m.gone && m.link.is_empty(),
+            editable: m.own && !m.gone && !m.call && m.link.is_empty(),
+            call: m.call,
             quote_who: m
                 .quote
                 .as_ref()
@@ -413,6 +420,7 @@ impl State {
             }
         }
         self.voice.show(w);
+        self.show_call(w);
         self.pulse(w);
         w.set_linked(self.linked);
         self.show_lists(w);
@@ -561,6 +569,7 @@ impl State {
         w.set_pulse(false);
         w.set_viewing(false);
         w.set_page("".into());
+        w.set_call_stage(0);
         w.set_admin(false);
         w.set_can_invite(false);
         w.set_members(model(vec![]));
@@ -864,6 +873,7 @@ impl State {
                     }
                 }
             }
+            Update::Call(call) => self.call = call,
             Update::Sent => w.set_sending(false),
             Update::Failed(msg) => w.set_info(msg.into()),
             Update::Notice(msg) => {
@@ -1208,6 +1218,29 @@ pub fn run(platform: update::Platform) {
         s.borrow_mut().listen(&w, &url);
     });
     let ui = callback();
+    w.on_dial(move || {
+        let (w, s) = ui();
+        s.borrow_mut().dial(&w);
+    });
+    let ui = callback();
+    w.on_pick_up(move || {
+        let (w, s) = ui();
+        s.borrow_mut().pick_up(&w);
+    });
+    w.on_hang_up(shared::hang_up);
+    let ui = callback();
+    w.on_mute(move |on| {
+        let (w, s) = ui();
+        s.borrow().send(&w, Cmd::Mute(on));
+    });
+    let ui = callback();
+    w.on_call_tick(move || {
+        let (w, s) = ui();
+        s.borrow().show_call(&w);
+    });
+    #[cfg(target_os = "android")]
+    w.on_loud(|on| system::loud(on));
+    let ui = callback();
     w.on_record(move || {
         let (w, s) = ui();
         s.borrow_mut().record(&w);
@@ -1473,6 +1506,16 @@ pub fn run(platform: update::Platform) {
                 }
                 Signal::Photo(Err(message)) => w.set_info(message.into()),
                 Signal::Audio(audio) => s.audio(&w, audio),
+                Signal::Mic(allowed) => s.mic_answer(&w, allowed),
+                Signal::PickUp(chat) => {
+                    #[cfg(not(target_os = "android"))]
+                    show(&w);
+                    if w.get_online() {
+                        s.picked(&w, &chat);
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                Signal::CallSound(message) => w.set_info(message.into()),
                 Signal::BackupSaved(name) => s.backup_saved(&w, name),
                 Signal::File(Ok((name, data))) if s.photo_for == people::BACKUP => {
                     s.photo_for.clear();
@@ -1911,6 +1954,33 @@ fn preview(w: &Turna, s: &mut State) {
             );
             s.refresh(w);
             w.set_spot(slint::Model::row_data(&w.get_spots(), 1).unwrap());
+        }
+        if let Some((_, stage)) = mode.split_once("call") {
+            use net::Stage::*;
+            let (stage, secs) = match stage.chars().next() {
+                Some('1') => (Incoming, None),
+                Some('2') => (Ringing, None),
+                _ => (Live, Some(192)),
+            };
+            s.call = Some(net::Ring {
+                chat: ada.into(),
+                title: "Ada Yılmaz".into(),
+                stage,
+                since: secs.and_then(|s| {
+                    std::time::Instant::now().checked_sub(std::time::Duration::from_secs(s))
+                }),
+                muted: mode.contains("muted"),
+            });
+            let note = |text: &str, own| {
+                let Update::Line(mut line) = line(ada, "", text, own) else {
+                    unreachable!()
+                };
+                line.call = true;
+                Update::Line(line)
+            };
+            s.update(w, note("Cevapsız sesli arama", false));
+            s.update(w, note("Sesli arama · 3:12", true));
+            s.refresh(w);
         }
         if mode.contains("desk") || mode.contains("admin") {
             s.update(w, Update::Admin(true, true));

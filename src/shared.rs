@@ -20,6 +20,14 @@ pub enum Signal {
     /// Yedeğin İndirilenler'deki adı, kaydedilemediyse boş.
     BackupSaved(Option<String>),
     Audio(crate::voice::Audio),
+    /// Mikrofon izni sonucu.
+    Mic(bool),
+    /// Gelen arama bildirimden yanıtlandı.
+    #[cfg_attr(test, allow(dead_code))]
+    PickUp(String),
+    /// Aramanın ses aygıtı açılamadı.
+    #[cfg(not(target_os = "android"))]
+    CallSound(&'static str),
     #[cfg(not(target_os = "android"))]
     Quit,
 }
@@ -65,6 +73,16 @@ pub fn signal(signal: Signal) {
 }
 pub fn signals() -> Vec<Signal> {
     std::mem::take(&mut *SIGNALS.lock().unwrap())
+}
+/// Süren oturumun komut kanalı. Bildirimden gelen "Reddet" arayüz kapalıyken de işler.
+static COMMANDS: Mutex<Option<tokio::sync::mpsc::Sender<crate::net::Cmd>>> = Mutex::new(None);
+pub fn set_commands(out: tokio::sync::mpsc::Sender<crate::net::Cmd>) {
+    *COMMANDS.lock().unwrap() = Some(out);
+}
+pub fn hang_up() {
+    if let Some(out) = &*COMMANDS.lock().unwrap() {
+        let _ = out.try_send(crate::net::Cmd::Hang);
+    }
 }
 pub fn visible() -> bool {
     WATCH.lock().unwrap().visible

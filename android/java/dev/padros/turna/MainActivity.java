@@ -27,12 +27,16 @@ import java.nio.file.Files;
 /** Fotoğraf seçimi, ses, izinler ve bildirimden açılış için ince Android katmanı. */
 public final class MainActivity extends NativeActivity {
     static { System.loadLibrary("turna"); }
-    private static final int PHOTO = 1, NOTIFY = 2, MIC = 3, FILE = 4;
+    private static final int PHOTO = 1, NOTIFY = 2, MIC = 3, FILE = 4, CALL = 5;
 
     /** Boş veri, seçilen görselin okunamadığını bildirir. */
     private static native void photo(byte[] jpeg);
     private static native void file(String name, int fd);
     private static native void open(String chat);
+    /** Gelen arama bildirimden yanıtlandı. */
+    private static native void answer(String chat);
+    /** Arama için sorulan mikrofon izninin sonucu. */
+    private static native void mic(boolean allowed);
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -44,7 +48,14 @@ public final class MainActivity extends NativeActivity {
     }
     private void handle(Intent intent) {
         String chat = intent == null ? null : intent.getStringExtra("chat");
-        if (chat != null) open(chat);
+        if (chat == null) return;
+        if (!intent.getBooleanExtra("answer", false)) {
+            open(chat);
+            return;
+        }
+        // Ekran yeniden kurulursa aynı niyet ikinci kez yanıtlamasın.
+        intent.removeExtra("answer");
+        answer(chat);
     }
 
     /** Bağlantı servisini başlatır veya durdurur. */
@@ -178,6 +189,15 @@ public final class MainActivity extends NativeActivity {
     private MediaPlayer player;
     private AudioFocusRequest focus;
 
+    public void allowMic() {
+        runOnUiThread(() -> {
+            if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) {
+                mic(true);
+            } else {
+                requestPermissions(new String[] {"android.permission.RECORD_AUDIO"}, CALL);
+            }
+        });
+    }
     public void record() {
         runOnUiThread(() -> {
             if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) {
@@ -190,6 +210,7 @@ public final class MainActivity extends NativeActivity {
     }
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request, names, results);
+        if (request == CALL) mic(results.length > 0 && results[0] == 0);
         if (request != MIC || !asking) return;
         asking = false;
         if (results.length > 0 && results[0] == 0) startRecord(); else audio(DENIED, 0, 0);

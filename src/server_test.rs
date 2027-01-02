@@ -1578,3 +1578,203 @@ fn open_groups() {
     assert!(shown.contains("sesli mesaj"), "{shown}");
     assert!(!shown.contains("sessiz mesaj"), "{shown}");
 }
+
+impl User {
+    fn stage(&self, what: Stage) -> String {
+        let what = |u: &Update| match u {
+            Update::Call(Some(r)) if r.stage == what => Some(r.chat.clone()),
+            _ => None,
+        };
+        self.wait("arama aşaması", what)
+    }
+    fn idle(&self) {
+        self.wait("arama bitti", |u| {
+            matches!(u, Update::Call(None)).then_some(())
+        })
+    }
+    /// Sohbete yazılan arama sonucu.
+    fn call_note(&self, start: &str) -> String {
+        self.wait(start, |u| match u {
+            Update::Line(l) if l.call && l.text.starts_with(start) => Some(l.text.clone()),
+            _ => None,
+        })
+    }
+}
+/// Aramanın uçlarında son iki saniyede duyulan en yüksek seslerin gücü.
+fn loudness() -> Vec<f64> {
+    let levels = crate::call::fake::LEVELS.lock().unwrap();
+    let mut ids = levels.iter().map(|l| l.0).collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    let one = |id: usize| {
+        let all = levels.iter().rev().filter(|l| l.0 == id).take(200);
+        let mut all = all.map(|l| l.1).collect::<Vec<_>>();
+        all.sort_by(|a, b| b.total_cmp(a));
+        all.iter().take(40).sum::<f64>() / 40.
+    };
+    ids.into_iter().map(one).collect()
+}
+fn befriend(a: &User, b: &User, to: &str, from: &str) {
+    a.send(Cmd::Text(address(to).unwrap(), "selam".into()));
+    b.line("selam");
+    b.send(Cmd::Text(address(from).unwrap(), "buradayım".into()));
+    a.line("buradayım");
+}
+fn nap(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+#[test]
+fn calls() {
+    let (ada, efe) = ("ada@localhost", "efe@localhost");
+    let to = || address(efe).unwrap();
+    let a = login("ada", "test-only");
+    let b = login("efe", "test-only");
+    a.online();
+    b.online();
+    // Tanımadığı birinin araması çaldırmaz, yalnız yazılır.
+    a.send(Cmd::Call(to()));
+    a.stage(Stage::Calling);
+    b.call_note("Cevapsız sesli arama");
+    a.send(Cmd::Hang);
+    a.idle();
+    befriend(&a, &b, efe, ada);
+
+    a.send(Cmd::Call(to()));
+    a.stage(Stage::Ringing);
+    assert_eq!(b.stage(Stage::Incoming), ada);
+    b.send(Cmd::PickUp);
+    a.stage(Stage::Live);
+    b.stage(Stage::Live);
+    nap(3000);
+    let loud = loudness();
+    println!("ses gücü: {loud:?}");
+    assert_eq!(loud.len(), 2);
+    assert!(loud.iter().all(|l| *l > 300.));
+    // Meşgulken üçüncü kişi çaldıramaz.
+    let c = login("can", "test-only");
+    c.online();
+    c.send(Cmd::Text(to(), "ben can".into()));
+    b.line("ben can");
+    b.send(Cmd::Text(
+        address("can@localhost").unwrap(),
+        "merhaba".into(),
+    ));
+    c.line("merhaba");
+    c.send(Cmd::Call(to()));
+    c.failed("meşgul");
+    b.call_note("Cevapsız sesli arama");
+    // Susturulan mikrofon karşıya gitmez.
+    a.send(Cmd::Mute(true));
+    nap(2500);
+    let quiet = loudness();
+    println!("susturulunca: {quiet:?}");
+    assert_eq!(quiet.iter().filter(|l| **l < 30.).count(), 1);
+    b.send(Cmd::Hang);
+    for user in [&a, &b] {
+        println!("{}", user.call_note("Sesli arama · 0:"));
+        user.idle();
+    }
+
+    // Reddetme ve vazgeçme.
+    b.send(Cmd::Call(address(ada).unwrap()));
+    a.stage(Stage::Incoming);
+    a.send(Cmd::Hang);
+    b.failed("aramayı reddetti");
+    a.call_note("Reddedilen sesli arama");
+    a.send(Cmd::Call(to()));
+    b.stage(Stage::Incoming);
+    a.send(Cmd::Hang);
+    b.call_note("Cevapsız sesli arama");
+    b.idle();
+}
+/// Aynı hesabın iki cihazı, çevrimdışıyken gelen arama ve aynı anda arama.
+#[test]
+fn calls_reach_every_device() {
+    let (ada, efe) = ("ada@localhost", "efe@localhost");
+    let to = || address(efe).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let server = || std::env::var("TURNA_TEST_ENDPOINT").unwrap();
+    let vault = || Some((dir.path().into(), [7; 32]));
+    let a = login("ada", "test-only");
+    let phone = login("efe", "test-only");
+    let desk = start("efe", "test-only", server(), vault());
+    a.online();
+    phone.online();
+    desk.online();
+    befriend(&a, &phone, efe, ada);
+    desk.line("buradayım");
+    a.send(Cmd::Call(to()));
+    phone.stage(Stage::Incoming);
+    desk.stage(Stage::Incoming);
+    phone.send(Cmd::PickUp);
+    desk.idle();
+    a.stage(Stage::Live);
+    phone.stage(Stage::Live);
+    a.send(Cmd::Hang);
+    phone.idle();
+    a.idle();
+    // İkisi birden arar, tek görüşme kurulur.
+    drop(desk);
+    nap(500);
+    a.send(Cmd::Call(to()));
+    phone.send(Cmd::Call(address(ada).unwrap()));
+    a.stage(Stage::Live);
+    phone.stage(Stage::Live);
+    phone.send(Cmd::Hang);
+    a.idle();
+    drop(phone);
+    nap(1500);
+    a.send(Cmd::Call(to()));
+    a.stage(Stage::Calling);
+    nap(500);
+    a.send(Cmd::Hang);
+    a.idle();
+    for _ in 0..2 {
+        let back = begin("efe", "test-only", server(), vault(), true);
+        let (mut notes, mut ready) = (vec![], None);
+        // Cevapsızlar geçmiş alındıktan sonra yazılır, fazlası gelirse o da sayılsın.
+        while ready.is_none_or(|at: std::time::Instant| at.elapsed().as_secs() < 2) {
+            let queued = back.queue.borrow_mut().pop_front();
+            let wait = Duration::from_millis(200);
+            match queued.or_else(|| back.events.recv_timeout(wait).ok()) {
+                Some(Update::Past(_, lines, _)) => notes.extend(lines),
+                Some(Update::Line(line)) => notes.push(line),
+                Some(Update::Archive(_)) => ready = Some(std::time::Instant::now()),
+                _ => {}
+            }
+        }
+        let notes = notes.iter().filter(|l| l.call).map(|l| l.text.clone());
+        let notes = notes.collect::<Vec<_>>();
+        println!("çevrimdışı: {notes:?}");
+        // Yanıtlanan aramalar cevapsız sayılmaz, yeniden açılışta çoğalmaz.
+        let missed = notes.iter().filter(|n| n.starts_with("Cevapsız")).count();
+        assert_eq!(missed, 1);
+    }
+}
+/// Turna'yla kod paylaşmayan bir istemciyle iki yönde konuşur (`tests/call_peer.py`).
+#[test]
+fn foreign_call() {
+    let id = "bot@localhost";
+    let bot = || address(id).unwrap();
+    let ada = login("ada", "test-only");
+    ada.online();
+    ada.send(Cmd::Text(bot(), "selam".into()));
+    for ours in [true, false] {
+        if ours {
+            ada.send(Cmd::Call(bot()));
+        } else {
+            ada.send(Cmd::Text(bot(), "ara".into()));
+            ada.stage(Stage::Incoming);
+            ada.send(Cmd::PickUp);
+        }
+        ada.stage(Stage::Live);
+        ada.line("duydum");
+        let loud = loudness();
+        println!("biz aradık: {ours}, duyulan: {loud:?}");
+        assert!(*loud.last().unwrap() > 300.);
+        crate::call::fake::LEVELS.lock().unwrap().clear();
+        ada.send(Cmd::Hang);
+        ada.call_note("Sesli arama · 0:");
+        ada.line("kapandı");
+    }
+}

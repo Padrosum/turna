@@ -13,7 +13,7 @@
   <a href="https://github.com/Padrosum/turna/releases/latest">Sürüm notları</a>
 </p>
 
-Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
+Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini sesli arayabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
 
 <p align="center">
   <img src="docs/chat.png" width="49%" alt="Aydınlık temada solda sohbet listesi, sağda Ada ile şifreli sohbet">
@@ -39,6 +39,7 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 - **Mesajını geri al.** Mesaja dokun, **Benden sil** veya **Herkesten sil**’i seç.
 - **Dosya ve video gönder.** Ataşa dokun, 100 MB’a kadar her tür dosyayı seç. Gelen dosya İndirilenler’e kaydedilir ve oradan açılır.
 - **Sesli mesaj gönder.** Mikrofona dokun, konuş, istersen önce dinle, sonra gönder. Gelen sesli mesaj sohbetin içinde çalar.
+- **Sesli ara.** Sohbetin üstündeki telefona dokun. Ayrıntısı [Sesli arama](#sesli-arama) bölümünde.
 - **Fotoğraf gönder.** Turna fotoğrafı küçültür ve konum gibi gizli bilgileri siler. Gelen fotoğraf sen dokununca iner.
 - **Uygulama kapalıyken de haberdar ol.** Turna arka planda bağlı kalır, yeni mesajı bildirir ve kopan bağlantıyı kendisi kurar.
 - **Görünümünü seç.** Aydınlık, karanlık veya sistemle aynı tema, dört renk ve dört yazı boyutu **Ayarlar**’da.
@@ -69,6 +70,19 @@ Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin bir sohbet uyg
 - **Adını değiştir veya çıkar.** Sohbetin üstündeki bilgi düğmesine dokun. Liste hesabında durur, diğer cihazların da aynısını görür.
 
 Yeşil nokta çevrimiçi, turuncu nokta uzakta demektir.
+
+## Sesli arama
+
+Bir kişinin sohbetini açıp sağ üstteki telefona dokun. Arama sürerken üstte bir çubuk durur: süreyi görür, mikrofonunu susturur, telefonda hoparlöre geçer ve aramayı bitirirsin. Bu sırada yazışmaya devam edebilirsin.
+
+- **Gelen arama** uygulama arka plandayken de çalar. Bildirimden yanıtlar veya reddedersin. Birden çok cihazın varsa hepsi çalar, birinde yanıtlayınca diğerleri susar.
+- **Yalnız tanıdıkların çaldırabilir.** Kişilerinde olmayan ve yazışmadığın birinin araması sessizce “Cevapsız sesli arama” olarak yazılır.
+- **Ses şifrelidir** (DTLS-SRTP) ve mümkünse iki cihaz arasında doğrudan akar. Aramanın anahtarı OMEMO ile doğrulanmaz, bu yüzden sunucunun araya girmeyeceğine güvenirsin.
+- **IP adresin görünür.** Birini aradığında veya aramasını yanıtladığında karşı taraf ve sunucu IP adresini görebilir. Yanıtlamadığın aramada adresin karşı tarafa gitmez.
+- **Farklı ağlarda sunucunun yardımı gerekebilir.** Örneğin biriniz mobil verideyken bağlantı, sunucunda arama aktarıcısı (STUN/TURN) yoksa kurulamayabilir. TurnaChat’te bu aktarıcı henüz yok.
+- **Linux’ta** ses için `pacat` gerekir: Ubuntu ve Debian’da `pulseaudio-utils`, Arch’ta `libpulse` paketi.
+
+Turna, Conversations ve Dino’nun da kullandığı arama standardını (Jingle) konuşur. Bu iki uygulamayla arama henüz denenmedi. Görüntülü arama ve grup araması yok.
 
 ## Sohbet geçmişi ve yedek
 

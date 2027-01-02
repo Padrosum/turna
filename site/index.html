@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Turna: Linux, Windows ve Android için XMPP sohbet uygulaması</title>
-<meta name="description" content="Turna, Linux, Windows ve Android için Türkçe bir XMPP sohbet uygulaması. Bire bir ve gruplarda yazış, sesli mesaj ve dosya gönder, sunucunu kendin seç.">
+<meta name="description" content="Turna, Linux, Windows ve Android için Türkçe bir XMPP sohbet uygulaması. Bire bir ve gruplarda yazış, sesli ara, dosya gönder, sunucunu kendin seç.">
 <meta name="theme-color" content="#f5d6b3">
 <link rel="icon" href="img/turna.svg" type="image/svg+xml">
 <link rel="preload" href="font/Padros-Bold.woff2" as="font" type="font/woff2" crossorigin>
@@ -81,6 +81,10 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
         <div class="not"><h3>Sesli mesaj bırak</h3><p>Kaydet, göndermeden önce dinle. Bir kayıt 10 dakikaya kadar sürebilir.</p></div>
       </li>
       <li class="ben">
+        <div class="balon">Sesli arama · 3:12<span class="alt">18:07</span></div>
+        <div class="not"><h3>Sesli ara</h3><p>Yazmak uzun sürecekse telefona dokun. Arama sürerken yazışmaya devam edebilirsin. Görüntülü arama ve grup araması yok.</p></div>
+      </li>
+      <li class="ben">
         <div class="balon dosya"><b>gezi-video.mp4</b>Video, 48 MB<span class="alt">18:09, İletildi</span></div>
         <div class="not"><h3>Dosya, video ve fotoğraf yolla</h3><p>100 MB’a kadar her tür dosya gider, sunucunun sınırı daha düşükse Turna söyler. Kamera düğmesiyle gönderdiğin fotoğraftan konum bilgisi silinir.</p></div>
       </li>
@@ -107,7 +111,7 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
         <dt>Açık gruplar</dt><dd>Bir konu yaz, farklı sunuculardaki herkese açık gruplarda ara ve katıl.</dd>
         <dt>Kişiler</dt><dd>Profil fotoğrafını koy, önemli sohbetleri başa sabitle, istemediğini engelle.</dd>
         <dt>Geçmiş</dt><dd>Mesajların cihazında şifreli durur, bağlantı olmadan açılır ve aranır. Parolalı yedekle başka cihaza taşırsın.</dd>
-        <dt>Bildirim</dt><dd>Uygulamayı kapatsan da yeni mesajdan haberin olur. Telefonu yeniden başlatsan da Turna bağlantıyı kendisi kurar.</dd>
+        <dt>Bildirim</dt><dd>Uygulamayı kapatsan da yeni mesajdan ve gelen aramadan haberin olur. Telefonu yeniden başlatsan da Turna bağlantıyı kendisi kurar.</dd>
         <dt>Görünüm</dt><dd>Aydınlık ve karanlık tema, dört renk, dört yazı boyutu.</dd>
       </dl>
     </div>
@@ -125,6 +129,7 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
         <ul>
           <li>Mesajların, fotoğrafların, dosyaların ve sesli mesajların içeriğini sunucu göremez.</li>
           <li>Şifreleme açıkken anahtar bulunamazsa mesaj şifresiz gitmez, metin sana geri döner.</li>
+          <li>Sesli aramada konuşman şifreli akar.</li>
           <li>Parmak izlerini karşılaştırıp karşındakinin cihazını doğrulayabilirsin.</li>
         </ul>
       </div>
@@ -133,6 +138,7 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
         <ul>
           <li>Sunucun kiminle, ne zaman ve ne kadar yazıştığını, grup adını ve üyelerini görür.</li>
           <li>Tepki emojileri, yazıyor ve okundu bilgileri şifrelenmez.</li>
+          <li>Arama anahtarı OMEMO ile doğrulanmaz, sunucunun araya girmeyeceğine güvenirsin. Aradığın veya yanıtladığın kişi IP adresini görebilir.</li>
           <li>Kullandığı şifreleme kitaplığı bağımsız bir denetimden geçmedi. Hayati gizlilik gerekiyorsa denetlenmiş bir uygulama seç.</li>
         </ul>
       </div>
@@ -163,6 +169,7 @@ document.documentElement.dataset.tema=t||(matchMedia("(prefers-color-scheme:dark
     <div class="sss">
       <details><summary>Turna ücretli mi?</summary><p>Hayır. Turna ücretsiz ve özgür yazılım. Kaynak kodu GitHub’da, GPL 3.0 lisansıyla açık.</p></details>
       <details><summary>Yeni sürümler nasıl geliyor?</summary><p>Turna yeni sürümü kendisi arar. Linux ve Windows’ta indirip kurar, bir sonraki açılışta geçerli olur. Android 10 ve üzerinde indirir, kurulum için senden onay ister. Android 8 ve 9’da indirme bağlantısını tarayıcıda açar.</p></details>
+      <details><summary>Sesli arama neden bağlanmıyor?</summary><p>İkiniz farklı ağlardaysanız, örneğin biriniz mobil verideyse, sunucunda arama aktarıcısı (STUN/TURN) gerekebilir. TurnaChat’te henüz yok. Linux’ta ses için pulseaudio-utils (Arch’ta libpulse) paketi de kurulu olmalı.</p></details>
       <details><summary>Parolamı unutursam ne olur?</summary><p>Turna parolanı geri getiremez, bu yüzden bir yere kaydet. Hesabın seçtiğin sunucudadır.</p></details>
       <details><summary>Windows neden uyarı gösteriyor?</summary><p>Kurulum dosyasında ücretli bir yayıncı sertifikası yok, Windows da tanımadığı yayıncılar için uyarır. Ek bilgi’ye, sonra Yine de çalıştır’a bas. Dosyayı yalnız bu sayfadan veya GitHub’dan indir.</p></details>
       <details><summary>Linux’ta menüye nasıl kurarım?</summary><p><a href="https://github.com/Padrosum/turna/releases/latest/download/Turna-linux-x86_64.tar.gz">Arşivi</a> boş bir klasöre çıkar, içinde <code>./install.sh</code> çalıştır. Linux dosyaları Ubuntu 22.04, Debian 12 ve daha yeni dağıtımlarda çalışır.</p></details>

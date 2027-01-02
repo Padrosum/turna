@@ -73,6 +73,11 @@ impl Voice {
         self.url.clear();
         self.base = 0;
     }
+    /// Arama başlarken çalan ses susar.
+    pub fn hush(&mut self) {
+        self.wanted.clear();
+        self.stop();
+    }
     /// Ses silindiyse veya oturum kapandıysa çalmayı bırakır.
     pub fn forget(&mut self, url: &str) {
         if self.url == url {
@@ -170,6 +175,8 @@ impl State {
     pub fn record(&mut self, w: &Turna) {
         if !self.linked {
             w.set_info("Bağlantı yok. Bağlanınca tekrar dene.".into());
+        } else if self.call.is_some() {
+            w.set_info("Arama sürerken sesli mesaj kaydedilemez.".into());
         } else if !self.voice.chat.is_empty() {
             let name = self.chat(&self.voice.chat.clone()).title().to_owned();
             w.set_info(format!("Önce {name} sohbetindeki kaydı gönder veya sil.").into());
@@ -206,6 +213,10 @@ impl State {
         self.voice.show(w);
     }
     pub fn listen(&mut self, w: &Turna, url: &str) {
+        if self.call.is_some() {
+            w.set_info("Arama bitince dinleyebilirsin.".into());
+            return;
+        }
         if !self.voice.pause(url) {
             let draft = url == DRAFT;
             let sound = self.sound(url);

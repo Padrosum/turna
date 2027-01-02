@@ -96,6 +96,7 @@ impl Seen {
             time: clock(time.with_timezone(&chrono::Local)),
             quote: self.quote.clone().filter(|_| !self.gone),
             edited: self.patched || self.edited > i64::MIN,
+            call: self.call,
             tick: self.tick,
             reactions: about::counts(&self.reactions),
             mine: mine.and_then(|r| r.2.first().cloned()).unwrap_or_default(),
@@ -767,6 +768,8 @@ impl Session {
             Cmd::Keep(days) => self.keep_for(days),
             Cmd::Backup(password) => self.backup(password),
             Cmd::Restore(data, password) => self.restore(data, password),
+            // Kopukken başlatılan arama, bağlantı gelince kendiliğinden çalmasın.
+            Cmd::Call(_) | Cmd::PickUp | Cmd::Hang | Cmd::Mute(_) => {}
             other => self.stash.push(other),
         }
     }

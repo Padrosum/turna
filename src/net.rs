@@ -8,13 +8,16 @@ use futures::{SinkExt, StreamExt};
 use sasl::common::ChannelBinding;
 use std::collections::{HashMap, HashSet, VecDeque};
 mod about;
+mod call;
 mod crew;
 mod desk;
 mod face;
+mod jingle;
 mod past;
 mod people;
 mod places;
 use about::{About, Act, Change};
+pub use call::{Ring, Stage};
 pub use crew::Mate;
 pub use desk::Member;
 use past::Meta;
@@ -147,6 +150,11 @@ pub enum Cmd {
     NewMember,
     Password(BareJid),
     Delete(BareJid),
+    /// Sesli arama: ara, yanıtla, kapat veya reddet, mikrofonu sustur.
+    Call(BareJid),
+    PickUp,
+    Hang,
+    Mute(bool),
     /// Çıkış: bu cihazın anahtarlarını sunucudan ve diskten sil. Kanal, iş bitene
     /// kadar oturumu açık tutar.
     Forget(#[allow(dead_code)] tokio::sync::oneshot::Sender<()>),
@@ -177,6 +185,8 @@ pub struct Line {
     /// Yanıtlanan mesajın yazanı ve metni.
     pub quote: Option<(String, String)>,
     pub edited: bool,
+    /// Aramanın sonucu. Yanıtlanamaz, düzenlenemez.
+    pub call: bool,
     /// Kişi sohbetinde 1 iletildi, 2 okundu.
     pub tick: u8,
     pub reactions: Vec<(String, usize)>,
@@ -258,6 +268,8 @@ pub enum Update {
     Invitation(String),
     /// Üyenin yeni parolası.
     Password(String, String),
+    /// Süren arama, bittiyse boş.
+    Call(Option<Ring>),
     /// Hata olmayan kısa bilgi.
     Notice(String),
     Closed(String),
@@ -584,6 +596,9 @@ enum Ask {
     Portrait(Vec<u8>, bool, bool),
     Tools,
     Run(desk::Task),
+    /// Aramanın aktarma sunucuları ve oturum isteğinin yanıtı.
+    Relays(String),
+    Jingle(String),
     Places(String, bool),
     Near(String),
     Crew(BareJid, u8),
@@ -613,6 +628,9 @@ enum Inner {
     Uploaded(BareJid, Media, Option<String>, bool),
     JoinCheck(BareJid),
     Late,
+    /// Aramanın bağlantısından gelen haber ve süre denetimi.
+    Media(String, crate::call::Said),
+    CallCheck(String, call::Check),
     /// Küçültülmüş profil fotoğrafı.
     Portrait(Option<Vec<u8>>),
     /// Çözülmüş yedek.
@@ -688,6 +706,8 @@ struct Seen {
     tick: u8,
     /// Gönderen okundu bilgisi istedi.
     markable: bool,
+    /// Aramanın sonucu.
+    call: bool,
 }
 /// Göndereninin sildiği mesaj.
 struct Gone {
@@ -732,6 +752,7 @@ struct Arrival {
     replace: Option<String>,
     reply: Option<about::Link>,
     markable: bool,
+    call: bool,
 }
 /// Arşivden gelen mesajın kimliği, zamanı ve yeni olup olmadığı.
 struct Stored {
@@ -749,6 +770,7 @@ struct Session {
     upload: Option<(Jid, u64)>,
     conference: Option<String>,
     desk: desk::Desk,
+    calls: call::Calls,
     seen: HashMap<String, VecDeque<Seen>>,
     /// Sohbet başına okunan son mesajın arşiv kimliği.
     marks: HashMap<String, String>,
@@ -851,6 +873,7 @@ async fn run(
         upload: None,
         conference: None,
         desk: Default::default(),
+        calls: Default::default(),
         seen: HashMap::new(),
         marks: HashMap::new(),
         newest: HashMap::new(),
@@ -910,6 +933,7 @@ async fn run(
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Forget(_guard)) => {
+                    s.hang_up().await;
                     s.forget(up).await;
                     return Ok(());
                 }
@@ -1123,6 +1147,7 @@ impl Session {
         if archive.is_empty() {
             self.ready = true;
             self.flush().await;
+            self.tell_missed();
         }
     }
     async fn send(&mut self, stanza: impl Into<Stanza>) -> bool {
@@ -1248,6 +1273,10 @@ impl Session {
             Cmd::NewMember => self.invite_member().await,
             Cmd::Password(who) => self.reset_password(who).await,
             Cmd::Delete(who) => self.delete_member(who).await,
+            Cmd::Call(to) => self.dial(to).await,
+            Cmd::PickUp => self.pick_up().await,
+            Cmd::Hang => self.hang_up().await,
+            Cmd::Mute(on) => self.mute(on),
             Cmd::Crew(room) => self.ask_crew(room).await,
             Cmd::Rank(room, who, rank) => self.set_rank(room, who, rank).await,
             Cmd::Rename(room, name) => self.rename(room, name).await,
@@ -1643,6 +1672,7 @@ impl Session {
                 replace,
                 reply,
                 markable: false,
+                call: false,
             });
         }
     }
@@ -2091,6 +2121,8 @@ impl Session {
                     shared::notify(&chat, &self.title(&chat), &text, group);
                 }
             }
+            Inner::Media(sid, said) => self.media(sid, said).await,
+            Inner::CallCheck(sid, why) => self.call_check(sid, why).await,
             Inner::Portrait(Some(data)) => self.publish_face(data, false, false).await,
             Inner::Portrait(None) => self
                 .emit
@@ -2122,6 +2154,8 @@ impl Session {
             Ask::Portrait(data, info, last) => self.face_published(data, info, last, failed).await,
             Ask::Tools => self.tools(payload),
             Ask::Run(task) => self.ran(task, payload),
+            Ask::Relays(sid) => self.relays(sid, payload),
+            Ask::Jingle(sid) => self.jingle_answer(sid, failed).await,
             Ask::Places(query, more) => self.places(query, more, payload),
             Ask::Near(query) => self.near(query, payload),
             Ask::Crew(room, rank) => self.crew_answer(room, rank, payload),
@@ -2689,6 +2723,7 @@ impl Session {
                     reactions: vec![],
                     tick: 0,
                     markable: a.markable,
+                    call: a.call,
                 });
                 if gone {
                     seen.back_mut().unwrap().empty();
@@ -2808,6 +2843,9 @@ impl Session {
             Stanza::Iq(Iq::Set {
                 id, from, payload, ..
             }) if payload.ns() == ns::BLOCKING => self.blocks_pushed(from, id, payload).await,
+            Stanza::Iq(Iq::Set {
+                id, from, payload, ..
+            }) if payload.is("jingle", jingle::JINGLE) => self.jingled(from, id, payload).await,
             _ => {}
         }
     }
@@ -3122,7 +3160,8 @@ impl Session {
             .filter(|_| !own)
             .map(|r| r.as_str().to_owned());
         if msg.type_ == MessageType::Error {
-            if msg.id.is_some_and(|id| id.0.starts_with(about::SIDE)) {
+            let about = msg.id.map(|id| id.0).unwrap_or_default();
+            if about.starts_with(about::SIDE) || self.unreachable(&bare, &about) {
                 return;
             }
             self.emit.failed(format!("{id} adresine iletilemedi."));
@@ -3150,6 +3189,13 @@ impl Session {
             .iter()
             .find_map(|p| Delay::try_from(p.clone()).ok())
             .map(|d| local(d.stamp.0));
+        if !group
+            && self
+                .rung(&msg, &from, &bare, own, stored.as_ref(), delay)
+                .await
+        {
+            return;
+        }
         let body = msg.bodies.get("").or_else(|| msg.bodies.values().next());
         let sealed = msg
             .payloads
@@ -3276,6 +3322,7 @@ impl Session {
             replace: about::replaces(&msg),
             reply: about::replies(&msg),
             markable: person && about::asks(&msg, "markable", about::MARKERS),
+            call: false,
             id: msg.id.map_or_else(|| at.timestamp().to_string(), |id| id.0),
             at,
             old,
@@ -3386,7 +3433,9 @@ fn features() -> DiscoInfoResult {
             ns::RECEIPTS.into(),
             ns::CHATSTATES.into(),
         ]
-        .into(),
+        .into_iter()
+        .chain(call::features().map(Into::into))
+        .collect(),
         extensions: vec![],
     }
 }

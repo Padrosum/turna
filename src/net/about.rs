@@ -114,7 +114,7 @@ impl Change {
         newer
     }
 }
-fn element(name: &str, ns: &str, attrs: &[(&str, &str)]) -> Element {
+pub(super) fn element(name: &str, ns: &str, attrs: &[(&str, &str)]) -> Element {
     let start = Element::builder(name, ns);
     let add = |b: tokio_xmpp::minidom::ElementBuilder, (key, value): &(&str, &str)| {
         b.attr((*key).try_into().unwrap(), *value)

@@ -1,5 +1,6 @@
 //! Windows bildirimi, görsel seçimi, ses ve tek kopya çalışma.
 use crate::{
+    call::{Mixer, Rate},
     net::Sound,
     shared::{Signal, read, save_in, signal},
     voice::Audio,
@@ -7,7 +8,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 use windows::{
@@ -21,7 +22,7 @@ use windows::{
         Transcoding::MediaTranscoder,
     },
     Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream},
-    UI::Notifications::{ToastNotification, ToastNotificationManager},
+    UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager},
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
         System::{
@@ -37,7 +38,7 @@ use windows::{
             WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL},
         },
     },
-    core::{HSTRING, Result, w},
+    core::{HSTRING, Interface, Result, w},
 };
 
 const ID: &str = "dev.padros.turna";
@@ -74,21 +75,219 @@ fn toast(chat: String, title: &str, body: &str) -> Result<()> {
     Ok(())
 }
 /// Gelen metin etiket olarak okunmasın, XML'in kabul etmediği harfler de atılır.
+fn plain(text: &str) -> String {
+    let text = text.chars().take(1000);
+    let text = text.filter(|c| !c.is_control() || *c == '\n');
+    text.filter(|c| !matches!(c, '\u{fffe}' | '\u{ffff}'))
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
 fn toast_xml(title: &str, body: &str) -> String {
-    let plain = |text: &str| {
-        let text = text.chars().take(1000);
-        let text = text.filter(|c| !c.is_control() || *c == '\n');
-        text.filter(|c| !matches!(c, '\u{fffe}' | '\u{ffff}'))
-            .collect::<String>()
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
     format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
         plain(title),
         plain(body)
     )
+}
+/// Gelen arama. Windows bu türü yanıtlanana kadar ekranda tutar ve zil çalar.
+fn ring_xml(title: &str) -> String {
+    format!(
+        "<toast scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>Seni arıyor</text></binding></visual><actions><action content=\"Yanıtla\" arguments=\"answer\"/><action content=\"Reddet\" arguments=\"reject\"/></actions><audio src=\"ms-winsoundevent:Notification.Looping.Call\" loop=\"true\"/></toast>",
+        plain(title)
+    )
+}
+/// Süren zilin numarası ve bildirimi. Numara, geç görünen eski bildirimi ayırır.
+static RING: Mutex<(u32, Option<ToastNotification>)> = Mutex::new((0, None));
+#[cfg_attr(test, allow(dead_code))]
+pub fn ring(chat: &str, title: &str) {
+    ring_off();
+    if cfg!(feature = "preview") {
+        return;
+    }
+    let run = RING.lock().unwrap().0;
+    let (chat, title) = (chat.to_owned(), title.to_owned());
+    std::thread::spawn(move || {
+        if let Err(e) = ring_toast(run, chat, &title) {
+            eprintln!("Turna: arama bildirimi gösterilemedi: {e}");
+        }
+    });
+}
+fn ring_toast(run: u32, chat: String, title: &str) -> Result<()> {
+    let xml = XmlDocument::new()?;
+    xml.LoadXml(&HSTRING::from(ring_xml(title)))?;
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    toast.Activated(&TypedEventHandler::new(
+        move |_, args: windows::core::Ref<windows::core::IInspectable>| {
+            let args = args.ok()?.cast::<ToastActivatedEventArgs>()?.Arguments()?;
+            match args.to_string().as_str() {
+                "answer" => signal(Signal::PickUp(chat.clone())),
+                "reject" => crate::shared::hang_up(),
+                _ => signal(Signal::Open(chat.clone())),
+            }
+            Ok(())
+        },
+    ))?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))?;
+    let mut ring = RING.lock().unwrap();
+    // Bildirim hazırlanırken arama bitmiş olabilir.
+    if ring.0 == run {
+        notifier.Show(&toast)?;
+        ring.1 = Some(toast);
+    }
+    Ok(())
+}
+#[cfg_attr(test, allow(dead_code))]
+pub fn ring_off() {
+    let mut ring = RING.lock().unwrap();
+    ring.0 += 1;
+    let Some(toast) = ring.1.take() else { return };
+    std::thread::spawn(move || {
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID));
+        if let Ok(notifier) = notifier {
+            let _ = notifier.Hide(&toast);
+        }
+    });
+}
+/// Windows masaüstü uygulamasına ayrıca izin sormaz, kapalıysa mikrofon açılmaz.
+pub fn allow_mic(_: &crate::update::Platform) {
+    signal(Signal::Mic(true));
+}
+/// Süren aramanın sesi ve açık ses aygıtlarını kapatan kanallar.
+struct Line {
+    mixer: Arc<Mixer>,
+    open: Vec<mpsc::Sender<bool>>,
+}
+impl Drop for Line {
+    fn drop(&mut self) {
+        for device in &self.open {
+            let _ = device.send(false);
+        }
+    }
+}
+static LINE: Mutex<Option<Line>> = Mutex::new(None);
+type Opened = std::result::Result<cpal::Stream, cpal::Error>;
+/// Aygıtı kendi iş parçacığında açık tutar. Kulaklık takılıp çıkarılınca yeniden açar.
+fn device(
+    open: impl Fn(mpsc::Sender<bool>) -> Opened + Send + 'static,
+    broken: &'static str,
+) -> mpsc::Sender<bool> {
+    let (tx, again) = mpsc::channel();
+    let events = tx.clone();
+    std::thread::spawn(move || {
+        for _ in 0..20 {
+            let stream = match open(events.clone()) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    eprintln!("Turna: arama sesi açılamadı: {e}");
+                    return signal(Signal::CallSound(broken));
+                }
+            };
+            if !again.recv().unwrap_or(false) {
+                return;
+            }
+            drop(stream);
+            std::thread::sleep(Duration::from_millis(300));
+            // Aynı kopma birden çok kez haber verilebilir, kapatma ise kaçmamalı.
+            if again.try_iter().any(|again| !again) {
+                return;
+            }
+        }
+        signal(Signal::CallSound(broken));
+    });
+    tx
+}
+/// Yalnız aygıtın gittiğini bildiren hatalar yeniden açtırır.
+fn lost(again: mpsc::Sender<bool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |e| {
+        if matches!(
+            e.kind(),
+            cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+        ) {
+            let _ = again.send(true);
+        }
+    }
+}
+fn speaker(mixer: &Arc<Mixer>, again: mpsc::Sender<bool>) -> Opened {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = cpal::default_host().default_output_device();
+    let device = device.ok_or(cpal::ErrorKind::DeviceNotAvailable)?;
+    let config = device.default_output_config()?.config();
+    let mut rate = Rate::new(48_000, config.sample_rate);
+    let (mut pcm, mut at, mut head) = ([0i16; 480], 480, 0.);
+    let (mixer, channels) = (mixer.clone(), config.channels as usize);
+    let fill = move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
+        for frame in out.chunks_mut(channels) {
+            let next = || {
+                if at == pcm.len() {
+                    mixer.speak(&mut pcm);
+                    at = 0;
+                }
+                at += 1;
+                Some(pcm[at - 1] as f32 / 32768.)
+            };
+            frame.fill(rate.next(next, &mut head).unwrap_or_default());
+        }
+    };
+    let stream = device.build_output_stream(config, fill, lost(again), None)?;
+    stream.play()?;
+    Ok(stream)
+}
+fn microphone(mixer: &Arc<Mixer>, again: mpsc::Sender<bool>) -> Opened {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = cpal::default_host().default_input_device();
+    let device = device.ok_or(cpal::ErrorKind::DeviceNotAvailable)?;
+    let config = device.default_input_config()?.config();
+    let mut rate = Rate::new(config.sample_rate, 48_000);
+    let (mixer, channels, mut head) = (mixer.clone(), config.channels as usize, 0.);
+    let take = move |data: &[f32], _: &cpal::InputCallbackInfo| {
+        let mut frames = data.chunks_exact(channels);
+        let mut next = || {
+            let frame = frames.next()?;
+            Some(frame.iter().sum::<f32>() / channels as f32)
+        };
+        let mut pcm = Vec::with_capacity(960);
+        while let Some(s) = rate.next(&mut next, &mut head) {
+            pcm.push((s * 32767.).clamp(-32768., 32767.) as i16);
+        }
+        mixer.heard(&pcm);
+    };
+    let stream = device.build_input_stream(config, take, lost(again), None)?;
+    stream.play()?;
+    Ok(stream)
+}
+/// Hoparlörü açar. Aynı arama için yeniden çağrılırsa bir şey yapmaz.
+#[cfg_attr(test, allow(dead_code))]
+pub fn call_on(mixer: &Arc<Mixer>) {
+    let mut line = LINE.lock().unwrap();
+    if line.as_ref().is_some_and(|l| Arc::ptr_eq(&l.mixer, mixer)) {
+        return;
+    }
+    let ours = mixer.clone();
+    let open = device(
+        move |again| speaker(&ours, again),
+        "Hoparlör açılamadı. Windows ses ayarlarını kontrol et.",
+    );
+    *line = Some(Line {
+        mixer: mixer.clone(),
+        open: vec![open],
+    });
+}
+#[cfg_attr(test, allow(dead_code))]
+pub fn call_mic() {
+    let mut line = LINE.lock().unwrap();
+    let Some(line) = &mut *line else { return };
+    let ours = line.mixer.clone();
+    line.open.push(device(
+        move |again| microphone(&ours, again),
+        "Mikrofon açılamadı. Windows ses ve gizlilik ayarlarını kontrol et.",
+    ));
+}
+#[cfg_attr(test, allow(dead_code))]
+pub fn call_off() {
+    let line = LINE.lock().unwrap().take();
+    drop(line);
 }
 /// Okunan sohbetin bildirimleri ekrandan kalkar.
 pub fn clear(chat: &str) {
@@ -455,6 +654,10 @@ mod tests {
         xml.LoadXml(&HSTRING::from(text)).unwrap();
         let shown = xml.DocumentElement().unwrap().InnerText().unwrap();
         assert!(shown.to_string().contains("a & b  \"ü\" </text>"));
+        xml.LoadXml(&HSTRING::from(ring_xml("Ada <b> & \"c\"")))
+            .unwrap();
+        let actions = xml.GetElementsByTagName(&HSTRING::from("action")).unwrap();
+        assert_eq!(actions.Length().unwrap(), 2);
     }
     #[test]
     #[ignore = "Ses aygıtı gerektirir"]

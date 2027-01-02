@@ -10,7 +10,8 @@ from pathlib import Path
 
 IMAGE = 'turna-prosody-test'
 PEER = 'turna-omemo-peer'
-TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups']
+CALLER = 'turna-call-peer'
+TESTS = ['whole_conversation', 'devices_stay_in_sync', 'wrong_password_ends', 'encrypted_chats', 'foreign_client', 'erases_messages', 'sends_voice', 'sends_files', 'answers_and_marks', 'creates_account', 'keeps_history', 'manages_contacts', 'faces_and_blocks', 'manages_groups', 'runs_the_server', 'open_groups', 'calls', 'calls_reach_every_device', 'foreign_call']
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -91,9 +92,11 @@ allow_registration = true
                     time.sleep(60)
             env = dict(os.environ, SSL_CERT_FILE=str(pem), TURNA_TEST_ENDPOINT=f'127.0.0.1:{xmpp}',
                        TURNA_TEST_CONTAINER=name)
-            if test == 'foreign_client':
+            peers = {'foreign_client': ('omemo_peer.py', PEER), 'foreign_call': ('call_peer.py', CALLER)}
+            if test in peers:
+                script, image = peers[test]
                 run('docker', 'run', '-d', '--name', f'{name}-bot', '--network', f'container:{name}', '-v', f'{d}:/test:ro',
-                    '-v', f'{Path(__file__).resolve().parent}/tests/omemo_peer.py:/peer.py:ro', PEER, stdout=subprocess.DEVNULL)
+                    '-v', f'{Path(__file__).resolve().parent}/tests/{script}:/peer.py:ro', image, stdout=subprocess.DEVNULL)
             log = subprocess.run([*CARGO, f'net::server_test::{test}', '--', '--exact', '--nocapture'], env=env,
                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             passed = log.returncode == 0 and '1 passed' in log.stdout
@@ -114,6 +117,11 @@ else:
     if 'foreign_client' in chosen:
         run('docker', 'build', '-q', '-t', PEER, '-', input=b'''FROM python:3.13-slim
 RUN pip install -q --root-user-action=ignore slixmpp-omemo==2.2.0
+CMD ["python", "-I", "/peer.py"]
+''', stdout=subprocess.DEVNULL)
+    if 'foreign_call' in chosen:
+        run('docker', 'build', '-q', '-t', CALLER, '-', input=b'''FROM python:3.13-slim
+RUN pip install -q --root-user-action=ignore slixmpp==1.10.0 aiortc==1.14.0 numpy
 CMD ["python", "-I", "/peer.py"]
 ''', stdout=subprocess.DEVNULL)
     run(*CARGO, '--no-run')

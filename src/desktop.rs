@@ -1,5 +1,6 @@
 //! Linux bildirimi, görsel seçimi, ses ve tek kopya çalışma.
 use crate::{
+    call::Mixer,
     net::Sound,
     shared::{Signal, read, save_in, signal},
     voice::Audio,
@@ -136,6 +137,159 @@ pub fn already_running() -> bool {
         Err(e) => eprintln!("Turna: tek kopya denetimi kurulamadı: {e}"),
     }
     false
+}
+
+const PACAT: &str = "Arama sesi için pulseaudio-utils (Arch'ta libpulse) kur.";
+/// Süren aramanın sesi ve çalışan ses araçları.
+struct Line {
+    mixer: Arc<Mixer>,
+    tools: Arc<Mutex<Vec<Child>>>,
+}
+impl Drop for Line {
+    fn drop(&mut self) {
+        for mut tool in self.tools.lock().unwrap().drain(..) {
+            let _ = tool.kill();
+            let _ = tool.wait();
+        }
+    }
+}
+static LINE: Mutex<Option<Line>> = Mutex::new(None);
+fn pacat(mode: &str) -> Command {
+    let mut cmd = Command::new("pacat");
+    cmd.args([mode, "--raw", "--format=s16le", "--rate=48000"])
+        .args(["--channels=1", "--latency-msec=30", "--client-name=Turna"])
+        .args(["--stream-name=Sesli arama", "--property=media.role=phone"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+/// Hoparlörü açar. Aynı arama için yeniden çağrılırsa bir şey yapmaz.
+pub fn call_on(mixer: &Arc<Mixer>) {
+    let mut line = LINE.lock().unwrap();
+    if line.as_ref().is_some_and(|l| Arc::ptr_eq(&l.mixer, mixer)) {
+        return;
+    }
+    let Ok(mut child) = pacat("--playback").stdin(Stdio::piped()).spawn() else {
+        return signal(Signal::CallSound(PACAT));
+    };
+    let mut pipe = child.stdin.take().unwrap();
+    // Boruda biriken ses gecikme olur. Varsayılan 64 KB, yarım saniyeden uzundur.
+    use std::os::fd::AsRawFd;
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+    let source = mixer.clone();
+    std::thread::spawn(move || {
+        let mut pcm = [0i16; 480];
+        loop {
+            source.speak(&mut pcm);
+            let bytes = pcm.iter().flat_map(|s| s.to_le_bytes());
+            if pipe.write_all(&bytes.collect::<Vec<_>>()).is_err() {
+                return;
+            }
+        }
+    });
+    *line = Some(Line {
+        mixer: mixer.clone(),
+        tools: Arc::new(Mutex::new(vec![child])),
+    });
+}
+pub fn call_mic() {
+    let line = LINE.lock().unwrap();
+    let Some(line) = &*line else { return };
+    let Ok(mut child) = pacat("--record").stdout(Stdio::piped()).spawn() else {
+        return signal(Signal::CallSound(PACAT));
+    };
+    let mut out = child.stdout.take().unwrap();
+    line.tools.lock().unwrap().push(child);
+    let mixer = Arc::downgrade(&line.mixer);
+    std::thread::spawn(move || {
+        let mut bytes = [0; 960];
+        while out.read_exact(&mut bytes).is_ok() {
+            let Some(mixer) = mixer.upgrade() else { return };
+            let pcm = bytes.chunks_exact(2);
+            let pcm = pcm.map(|b| i16::from_le_bytes([b[0], b[1]]));
+            mixer.heard(&pcm.collect::<Vec<_>>());
+        }
+        // Arama sürerken kapanan mikrofon sessizce geçilmez.
+        if LINE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|l| mixer.upgrade().is_some_and(|m| Arc::ptr_eq(&m, &l.mixer)))
+        {
+            signal(Signal::CallSound(
+                "Mikrofon kapandı. Ses ayarlarını kontrol et.",
+            ));
+        }
+    });
+}
+pub fn call_off() {
+    let line = LINE.lock().unwrap().take();
+    drop(line);
+}
+/// Ekrandaki gelen arama bildiriminin numarası. Boş ise arama bitti.
+#[cfg(not(test))]
+static RING: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(not(test))]
+pub fn ring(chat: &str, title: &str) {
+    *RING.lock().unwrap() = Some(String::new());
+    if cfg!(feature = "preview") {
+        return;
+    }
+    let mut cmd = Command::new("timeout");
+    cmd.args(["70", "notify-send", "--app-name=Turna", "--icon=turna"])
+        .args(["--category=call.incoming", "--urgency=critical"])
+        .args(["--print-id", "--action=answer=Yanıtla"])
+        .args(["--action=reject=Reddet", "--action=default=Aç"])
+        .args(["--hint=string:desktop-entry:dev.padros.turna", "--"])
+        .args([title, "Seni arıyor"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let chat = chat.to_owned();
+    std::thread::spawn(move || {
+        let Ok(mut child) = cmd.spawn() else { return };
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        for word in std::io::BufRead::lines(out).map_while(Result::ok) {
+            match word.as_str() {
+                "answer" => signal(Signal::PickUp(chat.clone())),
+                "reject" => crate::shared::hang_up(),
+                "default" => signal(Signal::Open(chat.clone())),
+                id => {
+                    let mut ring = RING.lock().unwrap();
+                    match &mut *ring {
+                        Some(known) => *known = id.into(),
+                        // Bildirim görünene kadar arama bitti.
+                        None => hide(id.into()),
+                    }
+                }
+            }
+        }
+        let _ = child.wait();
+    });
+}
+#[cfg(not(test))]
+fn hide(id: String) {
+    std::thread::spawn(move || {
+        let _ = Command::new("gdbus")
+            .args(["call", "--session", "--dest=org.freedesktop.Notifications"])
+            .args(["--object-path=/org/freedesktop/Notifications"])
+            .args([
+                "--method=org.freedesktop.Notifications.CloseNotification",
+                &id,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+#[cfg(not(test))]
+pub fn ring_off() {
+    if let Some(id) = RING.lock().unwrap().take().filter(|id| !id.is_empty()) {
+        hide(id);
+    }
+}
+pub fn allow_mic(_: &crate::update::Platform) {
+    signal(Signal::Mic(true));
 }
 
 const TOOL: &str = "Sesli mesaj için ffmpeg kur.";
@@ -330,6 +484,30 @@ mod tests {
         assert_eq!(format(b"#EXTM3U\nfile:///etc/passwd"), None);
         assert_eq!(format(b"ffconcat version 1.0"), None);
         assert_eq!(format(b""), None);
+    }
+    /// Hoparlöre verilen zil, boş aygıtın öbür ucundan mikrofona gelir.
+    #[test]
+    #[ignore = "ses sunucusu gerektirir, PULSE_SOURCE ve PULSE_SINK boş bir aygıta verilir"]
+    fn call_sound() {
+        use crate::call::Tone;
+        assert!(std::env::var_os("PULSE_SOURCE").is_some());
+        let (mixer, mut packets) = Mixer::new(Tone::Silent);
+        call_on(&mixer);
+        mixer.live();
+        mixer.tone(Tone::Ringing);
+        call_mic();
+        std::thread::sleep(Duration::from_secs(4));
+        call_off();
+        assert!(LINE.lock().unwrap().is_none());
+        // Kanal 10 paket tutar, fazlası atılır: dolmuşsa ses akmıştır.
+        let mut count = 0;
+        while packets.try_recv().is_ok() {
+            count += 1;
+        }
+        assert_eq!(count, 10);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(Arc::strong_count(&mixer), 1);
+        assert!(signals().is_empty());
     }
     /// Gerçek mikrofonu açmamak için `PULSE_SOURCE` ve `PULSE_SINK` boş bir aygıta verilir.
     #[test]

@@ -54,7 +54,7 @@ export struct Spot { id:string, title:string, initial:string, detail:string, abo
 export struct Member { id:string, title:string, initial:string, detail:string, me:bool, here:bool }
 export struct Match { chat:string, uid:int, title:string, text:string, time:string }
 export struct Reaction { emoji:string, count:int }
-export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string, editable:bool, quote-who:string, quote:string, reactions:[Reaction], mine:string }
+export struct Entry { body:string, own:bool, time:string, sender:string, link:string, photo:image, status:string, emoji:bool, uid:int, gone:bool, voice:bool, file:string, editable:bool, call:bool, quote-who:string, quote:string, reactions:[Reaction], mine:string }
 export struct Spliced { text:string, at:int }
 struct Shelf { name:string, icon:string, items:[string] }
 /// Ekran klavyesinde henüz bitmemiş sözcük, kutu odağı bırakınca metne yazılır.
@@ -248,6 +248,19 @@ component Avatar inherits Rectangle {
   if root.online>0: Rectangle {x:root.size - 12px;y:root.size - 12px;width:13px;height:13px;border-radius:6.5px;border-width:2px;border-color:Theme.side;background:root.online==3 ? #2f9e6e : root.online==2 ? #d99a2b : #b5533c;}
  }
 }
+/// Arama çubuğundaki yuvarlak düğme.
+component Round inherits Rectangle {
+ in property <string> label;
+ in property <image> icon;
+ in property <color> fill;
+ in property <color> sign:#fffdf7;
+ callback clicked;
+ accessible-role:button; accessible-label:label; accessible-action-default=>{clicked();}
+ width:46px;height:46px;border-radius:23px;
+ background:touch.pressed || touch.has-hover ? fill.brighter(25%) : fill;
+ Image {source:root.icon;colorize:root.sign;width:24px;height:24px;}
+ touch:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
+}
 /// Geri alınamayan iş iki dokunuşla yapılır.
 component Sure inherits VerticalLayout {
  in property <string> label;
@@ -393,6 +406,23 @@ export component Turna inherits Window {
  callback record-stop();
  callback record-send();
  callback record-drop();
+ /// Sesli arama: 0 yok, 1 geliyor, 2 kuruluyor, 3 sürüyor.
+ in-out property <int> call-stage;
+ in-out property <string> call-chat;
+ in-out property <string> call-title;
+ in-out property <string> call-initial;
+ in-out property <image> call-face;
+ in-out property <string> call-text;
+ in-out property <bool> call-muted;
+ in-out property <bool> call-loud;
+ callback dial();
+ callback pick-up();
+ callback hang-up();
+ callback mute(bool);
+ callback loud(bool);
+ callback call-tick();
+ Timer {interval:500ms;running:root.call-stage==3;triggered=>{root.call-tick();}}
+ private property <length> strip:online && call-stage>0 ? 66px : 0px;
  in-out property <string> playing;
  in-out property <bool> playing-active;
  in-out property <float> voice-at;
@@ -536,13 +566,31 @@ export component Turna inherits Window {
  changed page => {root.mate="";root.member="";root.invitation="";root.new-password="";if !wide || page!="" {surface.focus();}}
  changed active => {marked=0;if !wide {surface.focus();}}
  changed online => {creating=false;surface.focus();}
+ if root.strip>0px: Rectangle {
+  x:root.safe-area-insets.left;y:root.safe-area-insets.top;height:root.strip;
+  width:root.width - self.x - root.safe-area-insets.right;
+  background:root.call-stage==1 ? Theme.chosen : Theme.side;
+  Rectangle {y:parent.height - 1px;height:1px;background:Theme.line;}
+  TouchArea {clicked=>{root.page="";root.open(root.call-chat);}}
+  HorizontalLayout {padding-left:14px;padding-right:14px;padding-top:10px;padding-bottom:10px;spacing:8px;
+   VerticalLayout {alignment:center;Avatar {height:42px;initial:root.call-initial;face:root.call-face;}}
+   VerticalLayout {horizontal-stretch:1;alignment:center;
+    Ink {text:root.call-title;font-weight:700;}
+    Hint {text:root.call-text;accessible-role:text;accessible-label:"Sesli arama, " + root.call-text;}
+   }
+   if root.call-stage>1: Round {fill:root.call-muted ? Theme.primary : Theme.hover;sign:root.call-muted ? Theme.on : Theme.ink;icon:root.call-muted ? @image-url("mute.svg") : @image-url("mic.svg");label:root.call-muted ? "Mikrofonu aç" : "Mikrofonu sustur";clicked=>{root.mute(!root.call-muted);}}
+   if root.call-stage>1 && !root.desktop: Round {fill:root.call-loud ? Theme.primary : Theme.hover;sign:root.call-loud ? Theme.on : Theme.ink;icon:@image-url("loud.svg");label:root.call-loud ? "Hoparlörü kapat" : "Hoparlörü aç";clicked=>{root.call-loud=!root.call-loud;root.loud(root.call-loud);}}
+   Round {fill:#b23a26;icon:@image-url("hang.svg");label:root.call-stage==1 ? "Reddet" : "Aramayı bitir";clicked=>{root.hang-up();}}
+   if root.call-stage==1: Round {fill:#2a7d57;icon:@image-url("phone.svg");label:"Yanıtla";clicked=>{root.pick-up();}}
+  }
+ }
  surface:=FocusScope {
   focus-on-click:false;
   capture-key-pressed(event)=>{
    if (event.text==Key.Back || event.text==Key.Escape) && root.back() {return accept;}
    return reject;
   }
-  x:root.safe-area-insets.left; y:root.safe-area-insets.top;
+  x:root.safe-area-insets.left; y:root.safe-area-insets.top + root.strip;
   width:root.width - self.x - root.safe-area-insets.right;
   height:root.height - self.y - max(root.safe-area-insets.bottom,root.virtual-keyboard-size.height);
  if !online: HorizontalLayout {
@@ -683,6 +731,7 @@ export component Turna inherits Window {
     if !root.wide: Action {label:"Geri";subtle:true;clicked=>{root.open("");}}
     if root.wide: VerticalLayout {alignment:center;Avatar {height:42px;initial:root.person-initial;group:root.group;face:root.person-face;}}
     VerticalLayout {horizontal-stretch:1; Ink {text:root.person;font-size:20px;font-weight:700;} Hint {text:root.detail;}}
+    if !root.group && !root.blocked && root.active!=root.account: Action {subtle:true;icon:@image-url("phone.svg");label:"Sesli ara";clicked=>{root.dial();}}
     if root.joined: Action {subtle:true;icon:root.secure ? @image-url("lock.svg") : @image-url("unlock.svg");label:root.secure ? "Uçtan uca şifreli" : "Şifresiz";clicked=>{root.show-keys();}}
     Action {subtle:true;icon:@image-url("info.svg");label:root.group ? "Grup bilgisi" : "Kişi bilgisi";clicked=>{root.show-person();}}
     if root.wide && root.group: HorizontalLayout {spacing:4px;alignment:end;
@@ -726,8 +775,8 @@ export component Turna inherits Window {
       property <int> seek:root.seek;
       changed seek=>{if self.seek==m.uid && m.uid>0 {chat.content-y=min(0px,max(chat.height - chat.content-height,60px - self.y));}}
       property <bool> marked:m.uid>0 && root.marked==m.uid;
-      property <bool> full:!m.gone && root.joined;
-      property <bool> plain:!m.gone && m.link=="" && m.body!="";
+      property <bool> full:!m.gone && !m.call && root.joined;
+      property <bool> plain:!m.gone && !m.call && m.link=="" && m.body!="";
       height:bubble.height + (marked ? (full ? 146px : plain ? 98px : 50px) : 0px);
       if marked: VerticalLayout {
        y:bubble.height + 4px;height:full ? 138px : plain ? 92px : 46px;
@@ -749,7 +798,7 @@ export component Turna inherits Window {
        HorizontalLayout {
         height:46px;spacing:6px;alignment:m.own ? LayoutAlignment.end : LayoutAlignment.start;
         Action {subtle:true;label:"Benden sil";clicked=>{root.marked=0;root.erase(m.uid,false);}}
-        if m.own && !m.gone: Action {subtle:true;label:"Herkesten sil";clicked=>{root.marked=0;root.erase(m.uid,true);}}
+        if m.own && !m.gone && !m.call: Action {subtle:true;label:"Herkesten sil";clicked=>{root.marked=0;root.erase(m.uid,true);}}
        }
       }
       bubble:=Rectangle {
