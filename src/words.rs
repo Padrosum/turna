@@ -394,7 +394,10 @@ mod tests {
             if !known || ["words.rs", "server_test.rs"].contains(&name.as_str()) {
                 continue;
             }
-            let all = std::fs::read_to_string(&path).unwrap();
+            // Windows'ta git satır sonlarını CRLF yapar.
+            let all = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("\r\n", "\n");
             let all = all.split("\n#[cfg(test)]\nmod ").next().unwrap();
             // lib.rs içinde sınamadan sonra da uygulama kodu var.
             let end = if name == "lib.rs" {
