@@ -772,6 +772,31 @@ mod tests {
         assert!(!browse(&(), "file:///C:/Windows/System32/calc.exe"));
         assert!(!browse(&(), "calc.exe"));
     }
+    /// Kameranın vereceği türden bir bellek, kamera açılmadan okunur.
+    #[test]
+    fn reads_camera_memory() {
+        use windows::{Graphics::Imaging::BitmapAlphaMode, Storage::Streams::DataWriter};
+        let (wide, high) = (64, 48);
+        let writer = DataWriter::new().unwrap();
+        let mut data = vec![100u8; wide * high];
+        data[0] = 200;
+        data.extend([40, 220].repeat(wide * high / 4));
+        writer.WriteBytes(&data).unwrap();
+        let buffer = writer.DetachBuffer().unwrap();
+        let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Nv12,
+            wide as i32,
+            high as i32,
+            BitmapAlphaMode::Ignore,
+        )
+        .unwrap();
+        let frame = frame(&bitmap).unwrap().unwrap();
+        assert_eq!((frame.wide, frame.high), (wide, high));
+        let (light, color) = frame.data.split_at(wide * high);
+        assert_eq!((light[0], light[1]), (200, 100));
+        assert_eq!((color[0], color[color.len() - 1]), (40, 220));
+    }
     #[test]
     fn toasts_escape() {
         let xml = XmlDocument::new().unwrap();
