@@ -463,6 +463,32 @@ impl Rate {
     }
 }
 
+/// `TURNA_CALL_LOG` varsa aramanın adımlarını yazar. Adres, ad ve parola yazılmaz.
+pub fn trace(what: impl FnOnce() -> String) {
+    if std::env::var_os("TURNA_CALL_LOG").is_some() {
+        let now = chrono::Local::now().format("%H:%M:%S%.3f");
+        eprintln!("arama {now} {}", what());
+    }
+}
+/// Adres satırının yalnız türü: aile, kapsam ve `host`, `srflx` ya da `relay`.
+pub fn kind(line: &str) -> String {
+    let words = line.split(' ').collect::<Vec<_>>();
+    let ip = words
+        .get(4)
+        .and_then(|ip| ip.parse::<std::net::IpAddr>().ok());
+    let scope = match ip {
+        Some(std::net::IpAddr::V4(ip)) if ip.is_private() => "IPv4 yerel",
+        Some(std::net::IpAddr::V4(ip)) if ip.octets()[0] == 100 && ip.octets()[1] & 192 == 64 => {
+            "IPv4 operatör ağı"
+        }
+        Some(std::net::IpAddr::V4(_)) => "IPv4 genel",
+        Some(std::net::IpAddr::V6(ip)) if ip.segments()[0] & 0xe000 == 0x2000 => "IPv6 genel",
+        Some(std::net::IpAddr::V6(_)) => "IPv6 yerel",
+        None => "?",
+    };
+    format!("{} {scope}", words.get(7).unwrap_or(&"?"))
+}
+
 /// Bağlantıya verilen iş.
 pub enum Do {
     Offer,
@@ -546,6 +572,13 @@ async fn connection(servers: Vec<RTCIceServer>) -> webrtc::error::Result<RTCPeer
         .build()
         .new_peer_connection(RTCConfiguration {
             ice_servers: servers,
+            // Sınamada doğrudan yol kapatılıp yalnız aktarıcı denenir.
+            #[cfg(test)]
+            ice_transport_policy: if std::env::var_os("TURNA_TEST_TURN").is_some() {
+                webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay
+            } else {
+                Default::default()
+            },
             ..Default::default()
         })
         .await
@@ -575,7 +608,12 @@ async fn carry(
             Box::pin(async {})
         }));
         let tell = said.clone();
+        pc.on_ice_connection_state_change(Box::new(|state| {
+            trace(|| format!("ICE {state}"));
+            Box::pin(async {})
+        }));
         pc.on_peer_connection_state_change(Box::new(move |state| {
+            trace(|| format!("bağlantı {state}"));
             match state {
                 Link::Connected => tell(Said::Up),
                 Link::Disconnected => tell(Said::Weak),
@@ -838,6 +876,50 @@ mod tests {
         }
         println!("yankı {echo:.0}, kalan {back:.0}");
         assert!(back < echo / 10., "{echo} {back}");
+    }
+    /// Doğrudan yol yokken ses TURN üzerinden gider. `TURNA_TEST_TURN=adres:kapı`; ad ve parola
+    /// `TURNA_TEST_TURN_USER` ile `TURNA_TEST_TURN_PASS`, yoksa `turna`.
+    #[test]
+    #[ignore]
+    fn relays_sound() {
+        let host = std::env::var("TURNA_TEST_TURN").unwrap();
+        let login = |name| std::env::var(name).unwrap_or("turna".into());
+        let servers = || {
+            vec![RTCIceServer {
+                urls: vec![format!("turn:{host}?transport=udp")],
+                username: login("TURNA_TEST_TURN_USER"),
+                credential: login("TURNA_TEST_TURN_PASS"),
+            }]
+        };
+        let (tell, news) = std::sync::mpsc::channel();
+        let end = |n: usize| {
+            let (mixer, packets) = Mixer::new(Tone::Voice);
+            let tell = tell.clone();
+            let to = start(servers(), mixer.clone(), packets, move |said| {
+                let _ = tell.send((n, said));
+            });
+            (mixer, to)
+        };
+        let ends = [end(0), end(1)];
+        let _ = ends[0].1.send(Do::Offer);
+        let began = std::time::Instant::now();
+        let mut up = [false; 2];
+        while up != [true; 2] {
+            let left = Duration::from_secs(20).saturating_sub(began.elapsed());
+            let (n, said) = news.recv_timeout(left).expect("bağlanmadı");
+            let other = &ends[1 - n].1;
+            match said {
+                Said::Local(sdp) => drop(other.send(Do::Remote(sdp, n == 0))),
+                Said::Candidate(line) => {
+                    println!("{n} {line}");
+                    let _ = other.send(Do::Candidate(line));
+                }
+                Said::Up => up[n] = true,
+                Said::Weak => {}
+                Said::Down => panic!("{n} koptu"),
+            }
+        }
+        println!("bağlandı: {:?}", began.elapsed());
     }
     #[test]
     fn changes_rate() {

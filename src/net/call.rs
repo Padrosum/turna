@@ -510,7 +510,23 @@ impl Session {
         if let Some(call) = self.current(&sid)
             && call.servers.is_none()
         {
-            call.servers = Some(relays(payload));
+            call::trace(|| {
+                let seen = payload.iter().flat_map(Element::children).map(|s| {
+                    let has = |name| s.attr(name).is_some();
+                    format!(
+                        "{} {} ad:{} parola:{}",
+                        s.attr("type").unwrap_or("?"),
+                        s.attr("transport").unwrap_or("-"),
+                        has("username"),
+                        has("password")
+                    )
+                });
+                let seen = seen.collect::<Vec<_>>();
+                format!("sunucu yanıtı: {}, {seen:?}", payload.is_some())
+            });
+            let servers = relays(payload);
+            call::trace(|| format!("kullanılan aktarıcı: {}", servers.len()));
+            call.servers = Some(servers);
             self.drive();
         }
     }
@@ -579,6 +595,7 @@ impl Session {
                     .await;
             }
             Said::Candidate(line) => {
+                call::trace(|| format!("bizim adres: {}", call::kind(&line)));
                 let Some(content) = call.side.as_ref().and_then(|s| s.found(&line)) else {
                     return;
                 };
@@ -610,6 +627,7 @@ impl Session {
         } else {
             "Arama bağlantısı kurulamadı. Farklı ağlardaysanız sunucunun arama aktarıcısı (TURN) gerekebilir."
         };
+        call::trace(|| format!("bitti: {reason}, kurulmuştu: {up}"));
         self.terminate(reason, Some(why)).await;
     }
     pub(super) async fn jingle_answer(&mut self, sid: String, failed: bool) {
@@ -687,6 +705,11 @@ impl Session {
             }
             "transport-info" => {}
             "session-terminate" => {
+                call::trace(|| {
+                    let reason = jingle.children().find(|r| r.name() == "reason");
+                    let reason = reason.and_then(|r| r.children().next());
+                    format!("karşı taraf bitirdi: {}", reason.map_or("?", |r| r.name()))
+                });
                 let up = call.since.is_some();
                 let declined = jingle.children().any(|r| {
                     r.name() == "reason"
@@ -718,6 +741,7 @@ impl Session {
                 break;
             }
             call.found += 1;
+            call::trace(|| format!("karşı adres: {}", call::kind(&line)));
             call.work.push(Do::Candidate(line));
         }
         self.drive();
