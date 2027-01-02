@@ -13,6 +13,9 @@
   &nbsp; · &nbsp;
   <a href="https://github.com/Padrosum/turna/releases/latest">Sürüm notları</a>
 </p>
+<p align="center">
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=turna"><img src="site/img/orion-store.webp" alt="Orion Store’dan indir" height="56"></a>
+</p>
 
 Turna, XMPP (Jabber) ile bire bir ve gruplarda yazışabileceğin, kişilerini sesli ve görüntülü arayabileceğin bir sohbet uygulaması. Hesabın yoksa uygulamanın içinden ücretsiz açabilirsin; önerilen sunucu [jabber.de](https://www.jabber.de). Başka bir sunucudaki hesabınla da girebilirsin. Kişi listen giriş yaptığında gelir. Yeni birine yazmak için adresini bilmen yeterli.
 

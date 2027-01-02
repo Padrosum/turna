@@ -13,6 +13,9 @@
   &nbsp; · &nbsp;
   <a href="https://github.com/Padrosum/turna/releases/latest">Release notes</a>
 </p>
+<p align="center">
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=turna"><img src="site/img/orion-store.webp" alt="Get it on Orion Store" height="56"></a>
+</p>
 
 Turna is a chat app for XMPP (Jabber). You can write to people one to one or in groups, and call your contacts with voice or video. If you don't have an account, you can open one for free inside the app; the suggested server is [jabber.de](https://www.jabber.de). An account on any other server works too. Your contact list appears when you sign in. To write to someone new, all you need is their address.
 
